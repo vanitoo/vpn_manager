@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -55,6 +57,27 @@ def _response_summary(data: Any) -> str:
     if isinstance(payload, list):
         return f'items={len(payload)}'
     return f'type={type(payload).__name__}'
+
+
+_panel_session: ContextVar[aiohttp.ClientSession | None] = ContextVar('panel_session', default=None)
+
+
+@asynccontextmanager
+async def panel_http_session():
+    """Own the connection pool for this bot run and its child tasks."""
+    existing = _panel_session.get()
+    if existing is not None:
+        yield existing
+        return
+
+    # The monitor polls every minute. Keep idle connections across two polls.
+    connector = aiohttp.TCPConnector(keepalive_timeout=90)
+    async with aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar()) as session:
+        token = _panel_session.set(session)
+        try:
+            yield session
+        finally:
+            _panel_session.reset(token)
 
 
 @dataclass
@@ -122,8 +145,9 @@ class RemnawaveClient:
         log.info('Remnawave request: %s %s nginx_auth=%s', method, path, self.settings.remnawave_nginx_auth_enabled)
         if json_payload is not None:
             log.debug('Remnawave request payload: %s %s payload=%s', method, path, _redact_for_log(json_payload))
-        async with aiohttp.ClientSession(headers=self._headers(), auth=self._basic_auth()) as session:
-            async with session.request(method, url, json=json_payload, timeout=30) as resp:
+        async with panel_http_session() as session:
+            async with session.request(method, url, headers=self._headers(), auth=self._basic_auth(),
+                                       json=json_payload, timeout=30) as resp:
                 text = await resp.text()
                 try:
                     data = await resp.json(content_type=None)

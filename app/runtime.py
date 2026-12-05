@@ -14,6 +14,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
+from app.remnawave import panel_http_session
 from app.admin_db import add_plan, find_user, has_used_trial, init_admin_tables, mark_trial_used, set_subscription_status, update_plan
 from app.config import get_settings
 from app.db import add_payment, add_subscription, get_active_subscription, get_plan_by_id, get_stats, init_db, list_plans, seed_plans, upsert_user
@@ -131,6 +132,7 @@ async def np(m:Message,state:FSMContext):await state.update_data(price=int(m.tex
 @router.message(Form.new_days)
 async def nd(m:Message,state:FSMContext):
  d=await state.get_data();days=int(m.text or '0');slug=re.sub('[^a-z0-9]+','-',f"plan-{days}-{d['price']}").strip('-');plan_id=await add_plan(settings.db_path,slug=slug,title=d['title'],description='',duration_days=days,price_rub=d['price']);await state.clear();await m.answer(f"✅ <b>Тариф создан</b>\n\nID: <code>{plan_id}</code>\nНазвание: <b>{d['title']}</b>\nЦена: <b>{d['price']} ₽</b>\nСрок: <b>{days} дн.</b>\nПоказ в продаже: <b>да</b>",reply_markup=admin_plan_menu(plan_id,True))
+@panel_http_session()
 async def main():
  global settings
  settings=get_settings();Path(settings.log_file).parent.mkdir(parents=True,exist_ok=True);await init_db(settings.db_path);await init_admin_tables(settings.db_path);await seed_plans(settings.db_path,DEFAULT_PLANS)

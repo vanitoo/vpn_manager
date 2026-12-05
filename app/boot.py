@@ -14,6 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery, TelegramObject
 
 from app import runtime
+from app.remnawave import panel_http_session
 from app.node_monitor import monitor_loop
 from app.provisioning import retry_loop
 from app.admin_mailing_handlers import router as admin_mailing_router
@@ -98,6 +99,7 @@ async def close_proxy_manager() -> None:
         if hasattr(result, '__await__'): await result
 
 
+@panel_http_session()
 async def main() -> None:
     runtime.settings = get_settings(); setup_logging()
     log.info('Starting %s build=%s', version_line(), BUILD_DATE)
