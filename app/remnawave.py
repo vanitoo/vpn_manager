@@ -312,7 +312,7 @@ class RemnawaveClient:
         if await self.api_major() >= 3:
             rows = await self._stream_users_v3(filters={'email': email}, limit=2)
             exact = [row for row in rows if str(row.get('email') or '').lower() == email.lower()]
-            return exact[0] if exact else (rows[0] if len(rows) == 1 else None)
+            return exact[0] if exact else None
         status, data = await self._request('GET', f'/api/users/by-email/{quote(email)}', expected_status=(200, 404))
         if status == 404:
             return None
@@ -323,7 +323,7 @@ class RemnawaveClient:
         if await self.api_major() >= 3:
             rows = await self._stream_users_v3(filters={'telegramId': int(telegram_id)}, limit=2)
             exact = [row for row in rows if self._user_telegram_id(row) == int(telegram_id)]
-            return exact[0] if exact else (rows[0] if len(rows) == 1 else None)
+            return exact[0] if exact else None
         status, data = await self._request('GET', f'/api/users/by-telegram-id/{telegram_id}', expected_status=(200, 404))
         if status == 404:
             return None
@@ -369,40 +369,44 @@ class RemnawaveClient:
             return int(match.group(1))
         return None
 
+    @classmethod
+    def owns_user(cls, user: dict[str, Any], telegram_id: int) -> bool:
+        """A name is mutable; only consistent persistent identifiers prove ownership."""
+        raw_ids = (user.get('telegramId'), user.get('telegram_id'))
+        email = str(user.get('email') or '')
+        match = re.fullmatch(r'tg(\d+)@bot\.local', email, flags=re.I)
+        identifiers = []
+        for raw_id in raw_ids:
+            if raw_id not in (None, ''):
+                try:
+                    identifiers.append(int(raw_id))
+                except (TypeError, ValueError):
+                    return False
+        if match:
+            identifiers.append(int(match.group(1)))
+        return bool(identifiers) and all(value == telegram_id for value in identifiers)
+
     async def _find_existing_user(self, *, telegram_id: int, username: str | None) -> dict[str, Any] | None:
         email = self._email_for_user(telegram_id)
         current = await self._get_user_by_email(email)
         if current:
-            log.info('Remnawave user found by bot email: telegram_id=%s id=%s', telegram_id, current.get('id') or current.get('uuid'))
+            if not self.owns_user(current, telegram_id):
+                raise RuntimeError('Conflicting Remnawave identity; administrator review required')
             return current
 
         current = await self._get_user_by_telegram_id(telegram_id)
         if current:
-            log.info('Remnawave user found by telegramId: telegram_id=%s id=%s', telegram_id, current.get('id') or current.get('uuid'))
+            if not self.owns_user(current, telegram_id):
+                raise RuntimeError('Conflicting Remnawave identity; administrator review required')
             return current
 
-        safe_username = self._safe_username(username, telegram_id)
-        current = await self._get_user_by_username(safe_username)
-        if current:
-            log.warning('Remnawave user found by username: telegram_id=%s username=%s id=%s', telegram_id, safe_username, current.get('id') or current.get('uuid'))
-            return current
-
+        # Legacy records may only be discoverable through the list API.
         users = await self._list_users(limit=3000)
         for user in users:
             if self._user_telegram_id(user) == telegram_id:
-                log.info('Remnawave user relinked by list telegramId: telegram_id=%s id=%s', telegram_id, user.get('id') or user.get('uuid'))
+                if not self.owns_user(user, telegram_id):
+                    raise RuntimeError('Conflicting Remnawave identity; administrator review required')
                 return user
-
-        username_matches = [
-            user for user in users
-            if str(user.get('username') or '').strip().lower() == safe_username.lower()
-        ]
-        if len(username_matches) == 1:
-            user = username_matches[0]
-            log.warning('Remnawave user relinked by unique username fallback: telegram_id=%s username=%s id=%s', telegram_id, safe_username, user.get('id') or user.get('uuid'))
-            return user
-        if len(username_matches) > 1:
-            log.error('Multiple Remnawave users match username=%s; refusing automatic relink', safe_username)
         return None
 
     async def _subscription_url(self, user: dict[str, Any]) -> str:
@@ -481,20 +485,19 @@ class RemnawaveClient:
                 raise RuntimeError(f'Remnawave v{major} existing user has no valid identifier')
             payload.update(await self._identity_payload(ref))
         else:
-            payload['username'] = self._safe_username(username, telegram_id)
+            payload['username'] = self._safe_username(None, telegram_id)
 
         try:
             _, data = await self._request(method, '/api/users', json_payload=payload, expected_status=(200, 201))
         except RuntimeError as exc:
             if method == 'POST' and ('A019' in str(exc) or 'username already exists' in str(exc).lower()):
-                safe_username = self._safe_username(username, telegram_id)
+                safe_username = payload['username']
                 current = await self._get_user_by_username(safe_username)
-                if not current:
-                    current = await self._find_existing_user(telegram_id=telegram_id, username=username)
-                if not current:
+                if not current or not self.owns_user(current, telegram_id):
                     raise RuntimeError(
-                        f'Remnawave reports duplicate username {safe_username}, but the existing user could not be resolved'
+                        'Remnawave username collision; administrator review required'
                     ) from exc
+                # A successfully created user may become visible after a lost response.
                 payload.pop('username', None)
                 payload.pop('trafficLimitStrategy', None)
                 payload.pop('uuid', None)
@@ -510,7 +513,9 @@ class RemnawaveClient:
 
         user = self._unwrap(data)
         if not isinstance(user, dict):
-            raise RuntimeError(f'Remnawave returned unexpected user payload: {data}')
+            raise RuntimeError('Remnawave returned unexpected user payload')
+        if not self.owns_user(user, telegram_id):
+            raise RuntimeError('Remnawave returned a user with unverified ownership')
         remnawave_user_id = str(user.get('id') if major >= 3 else user.get('uuid') or user.get('id') or '')
         subscription_url = await self._subscription_url(user)
         log.info('Remnawave user ready: telegram_id=%s api=v%s id=%s subscription_url_set=%s', telegram_id, major, remnawave_user_id, bool(subscription_url))

@@ -14,6 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery, TelegramObject
 
 from app import runtime
+from app.access_control import AccessControlMiddleware
 from app.remnawave import panel_http_session
 from app.node_monitor import monitor_loop
 from app.provisioning import retry_loop
@@ -112,7 +113,10 @@ async def main() -> None:
     await runtime.seed_plans(runtime.settings.db_path, runtime.DEFAULT_PLANS)
 
     bot = await make_bot(); await setup_commands(bot)
-    dp = Dispatcher(storage=MemoryStorage()); dp.callback_query.outer_middleware(DeleteOldMenuMiddleware())
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.callback_query.outer_middleware(AccessControlMiddleware())
+    dp.message.outer_middleware(AccessControlMiddleware())
+    dp.callback_query.outer_middleware(DeleteOldMenuMiddleware())
     dp.include_router(common_fsm_router); dp.include_router(support_router); dp.include_router(user_vpn_router); dp.include_router(faq_router); dp.include_router(external_payment_router); dp.include_router(backup_router)
     dp.include_router(start_content_admin_router)
     dp.include_router(admin_user_mutations_router); dp.include_router(admin_users_router); dp.include_router(admin_ops_router); dp.include_router(admin_squads_router); dp.include_router(admin_mailing_router); dp.include_router(admin_plan_router); dp.include_router(admin_remna_router)

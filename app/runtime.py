@@ -34,7 +34,9 @@ DEFAULT_PLANS = [
 class Form(StatesGroup):
  search=State(); plan_field=State(); new_title=State(); new_price=State(); new_days=State()
 def stars(v:int)->int:return max(1,math.ceil(v/max(settings.stars_rub_per_star,0.01)))
-def admin(x):return bool(x.from_user and x.from_user.id in settings.admin_ids)
+def admin(x):
+ from app.access_control import is_private_admin
+ return is_private_admin(x)
 async def user(x):return await upsert_user(settings.db_path,telegram_id=x.from_user.id,username=x.from_user.username,full_name=x.from_user.full_name)
 async def make_bot()->Bot:
  global proxy_manager
@@ -119,24 +121,35 @@ async def ba(c:CallbackQuery,state:FSMContext):
  if a in {'block','activate'} and len(x)==3:await set_subscription_status(settings.db_path,int(x[2]),'blocked' if a=='block' else 'active');return await c.message.answer('Статус обновлён.')
 @router.message(Form.search)
 async def search(m:Message,state:FSMContext):
+ if not admin(m):return
  u=await find_user(settings.db_path,m.text or '');await state.clear()
  if not u:return await m.answer('Не найден.')
  await m.answer(f"👤 <b>{u.get('full_name') or 'Пользователь'}</b>\nID: <code>{u['telegram_id']}</code>\nДо: {u.get('expires_at') or 'нет'}\nОплат: {u.get('paid_count',0)}",reply_markup=admin_user_menu(u['telegram_id'],bool(u.get('expires_at'))))
 @router.message(Form.plan_field)
 async def pedit(m:Message,state:FSMContext):
+ if not admin(m):return
  d=await state.get_data();v=m.text or '';f=d['field'];await update_plan(settings.db_path,d['pid'],f,int(v) if f in {'price_rub','duration_days','traffic_gb'} else v);await state.clear();await m.answer('Тариф обновлён.')
 @router.message(Form.new_title)
-async def nt(m:Message,state:FSMContext):await state.update_data(title=m.text or 'Тариф');await state.set_state(Form.new_price);await m.answer('Цена?')
+async def nt(m:Message,state:FSMContext):
+ if not admin(m):return
+ await state.update_data(title=m.text or 'Тариф');await state.set_state(Form.new_price);await m.answer('Цена?')
 @router.message(Form.new_price)
-async def np(m:Message,state:FSMContext):await state.update_data(price=int(m.text or '0'));await state.set_state(Form.new_days);await m.answer('Дней?')
+async def np(m:Message,state:FSMContext):
+ if not admin(m):return
+ await state.update_data(price=int(m.text or '0'));await state.set_state(Form.new_days);await m.answer('Дней?')
 @router.message(Form.new_days)
 async def nd(m:Message,state:FSMContext):
+ if not admin(m):return
  d=await state.get_data();days=int(m.text or '0');slug=re.sub('[^a-z0-9]+','-',f"plan-{days}-{d['price']}").strip('-');plan_id=await add_plan(settings.db_path,slug=slug,title=d['title'],description='',duration_days=days,price_rub=d['price']);await state.clear();await m.answer(f"✅ <b>Тариф создан</b>\n\nID: <code>{plan_id}</code>\nНазвание: <b>{d['title']}</b>\nЦена: <b>{d['price']} ₽</b>\nСрок: <b>{days} дн.</b>\nПоказ в продаже: <b>да</b>",reply_markup=admin_plan_menu(plan_id,True))
 @panel_http_session()
 async def main():
  global settings
  settings=get_settings();Path(settings.log_file).parent.mkdir(parents=True,exist_ok=True);await init_db(settings.db_path);await init_admin_tables(settings.db_path);await seed_plans(settings.db_path,DEFAULT_PLANS)
- bot=await make_bot();dp=Dispatcher(storage=MemoryStorage());dp.include_router(router)
+ bot=await make_bot();dp=Dispatcher(storage=MemoryStorage())
+ from app.access_control import AccessControlMiddleware
+ dp.callback_query.outer_middleware(AccessControlMiddleware())
+ dp.message.outer_middleware(AccessControlMiddleware())
+ dp.include_router(router)
  try:
   if settings.delete_webhook_on_start:await bot.delete_webhook(drop_pending_updates=settings.drop_pending_updates)
   await dp.start_polling(bot)

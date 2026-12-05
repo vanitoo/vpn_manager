@@ -180,7 +180,7 @@ async def sync_remna_users_to_sqlite(db_path: str, users: list[dict[str, Any]]) 
         plan_id = int((await cur.fetchone())['id'])
         for row in users:
             tg = _telegram_id(row)
-            if not tg:
+            if not tg or not RemnawaveClient.owns_user(row, tg):
                 skipped += 1
                 continue
             username = row.get('username') or row.get('email') or ''

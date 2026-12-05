@@ -170,7 +170,7 @@ async def merged_users() -> list[dict[str, Any]]:
     by_uuid: dict[str, dict[str, Any]] = {}
     for row in remotes:
         tg = remna_tg(row)
-        if tg:
+        if tg and RemnawaveClient.owns_user(row, tg):
             remotes_by_tg[tg].append(row)
         rid = remna_uuid(row)
         if rid:
@@ -183,7 +183,7 @@ async def merged_users() -> list[dict[str, Any]]:
         tg = int(local['telegram_id'])
         candidates = list(remotes_by_tg.get(tg, []))
         preferred_id = str(local.get('remnawave_user_id') or '')
-        if preferred_id and preferred_id in by_uuid and all(remna_uuid(row) != preferred_id for row in candidates):
+        if preferred_id and preferred_id in by_uuid and RemnawaveClient.owns_user(by_uuid[preferred_id], tg) and all(remna_uuid(row) != preferred_id for row in candidates):
             candidates.append(by_uuid[preferred_id])
         remote = _select_primary_remote(candidates, preferred_id)
         duplicates = [row for row in candidates if remote is not row]
@@ -205,6 +205,8 @@ async def merged_users() -> list[dict[str, Any]]:
         if rid and rid in used_remote:
             continue
         tg = remna_tg(remote)
+        if tg and not RemnawaveClient.owns_user(remote, tg):
+            tg = None
         same_tg = [row for row in remotes_by_tg.get(tg, []) if remna_uuid(row) not in used_remote] if tg else [remote]
         primary = _select_primary_remote(same_tg)
         if remote is not primary:

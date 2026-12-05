@@ -184,10 +184,10 @@ async def exact_remote_refs_for_telegram(
     preferred_ref: str = '',
 ) -> tuple[list[str], list[dict[str, Any]]]:
     rows = await all_remote_users(client)
-    exact = [row for row in rows if remote_tg(row) == telegram_id]
+    exact = [row for row in rows if RemnawaveClient.owns_user(row, telegram_id)]
     refs = [remote_ref(row) for row in exact if remote_ref(row)]
     if preferred_ref and preferred_ref not in refs:
-        if any(remote_ref(row) == preferred_ref for row in rows):
+        if any(remote_ref(row) == preferred_ref and RemnawaveClient.owns_user(row, telegram_id) for row in rows):
             refs.append(preferred_ref)
     return list(dict.fromkeys(refs)), exact
 
@@ -198,9 +198,9 @@ async def choose_primary_ref(
     preferred_ref: str = '',
 ) -> str:
     rows = await all_remote_users(client)
-    if preferred_ref and any(remote_ref(row) == preferred_ref for row in rows):
+    if preferred_ref and any(remote_ref(row) == preferred_ref and RemnawaveClient.owns_user(row, telegram_id) for row in rows):
         return preferred_ref
-    exact = [row for row in rows if remote_tg(row) == telegram_id and remote_ref(row)]
+    exact = [row for row in rows if RemnawaveClient.owns_user(row, telegram_id) and remote_ref(row)]
     if not exact:
         return ''
     return remote_ref(max(exact, key=remote_rank))
@@ -360,6 +360,9 @@ async def revoke_friend_access_safely(callback: CallbackQuery) -> None:
     if user_ref and not has_other_access:
         client = RemnawaveClient(runtime.settings)
         try:
+            remote = await remote_by_ref(client, user_ref)
+            if not remote or not RemnawaveClient.owns_user(remote, telegram_id):
+                raise RuntimeError('Remnawave ownership could not be verified')
             await remote_action(client, user_ref, 'disable')
             await verify_remote_status(client, user_ref, 'DISABLED')
         except Exception as exc:

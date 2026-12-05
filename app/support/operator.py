@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 
 from app import runtime
 from app.support.common import help_menu, message_type
-from app.support.settings import group_id
+from app.support.settings import group_id, operator_allowed
 from app.support.storage import add_support_message, get_ticket_by_topic, support_stats, update_ticket_status
 
 router = Router()
@@ -25,6 +25,8 @@ async def show_chat_id(message: Message) -> None:
 async def topic_reply(message: Message) -> None:
     gid = group_id()
     if not gid or message.chat.id != gid or not message.from_user or message.from_user.is_bot:
+        return
+    if not operator_allowed(message.from_user.id, runtime.settings.admin_ids):
         return
     ticket = await get_ticket_by_topic(runtime.settings.db_path, int(message.message_thread_id))
     if not ticket:

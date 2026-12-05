@@ -49,6 +49,9 @@ async def collect_diagnostics(telegram_id: int) -> dict[str, Any]:
     if client.is_configured:
         try:
             remna = await client._get_user_by_email(client._email_for_user(telegram_id))
+            if remna and not client.owns_user(remna, telegram_id):
+                remna = None
+                remna_error = 'Conflicting Remnawave identity'
         except Exception as exc:
             remna_error = f'{type(exc).__name__}: {exc}'
     return {
