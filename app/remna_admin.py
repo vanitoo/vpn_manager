@@ -6,6 +6,7 @@ import aiosqlite
 
 from app.db import now_iso
 from app.remnawave import RemnawaveClient
+from app.subscription_state import is_blocked, supersede_current
 
 
 def _unwrap(payload: Any) -> Any:
@@ -161,7 +162,7 @@ async def mark_plan_admin_only(db_path: str, plan_id: int, admin_only: bool) -> 
         await db.commit()
 
 
-async def sync_remna_users_to_sqlite(db_path: str, users: list[dict[str, Any]]) -> dict[str, int]:
+async def sync_remna_users_to_sqlite(db_path: str, users: list[dict[str, Any]], *, observed_at: str | None = None) -> dict[str, int]:
     """Sync Remnawave users and relink stored v2 UUIDs to v3 numeric IDs by Telegram ID."""
     await ensure_admin_plan_columns(db_path)
     imported = 0
@@ -178,7 +179,31 @@ async def sync_remna_users_to_sqlite(db_path: str, users: list[dict[str, Any]]) 
         await db.execute("UPDATE plans SET is_public=0 WHERE slug='remna-import'")
         cur = await db.execute("SELECT id FROM plans WHERE slug='remna-import'")
         plan_id = int((await cur.fetchone())['id'])
+        grouped = {}
         for row in users:
+            tg = _telegram_id(row)
+            if tg and RemnawaveClient.owns_user(row, tg):
+                grouped.setdefault(tg, []).append(row)
+            else:
+                skipped += 1
+        for tg, candidates in grouped.items():
+            current = await db.execute_fetchall("""
+                SELECT * FROM subscriptions WHERE telegram_id=? AND status IN ('active','blocked','disabled','limited','expired')
+                ORDER BY julianday(expires_at) DESC,id DESC LIMIT 1
+            """, (tg,))
+            if current and observed_at and current[0]['updated_at'] > observed_at:
+                skipped += len(candidates)
+                continue
+            if await db.execute_fetchall('SELECT 1 FROM friend_revocations WHERE telegram_id=?', (tg,)):
+                skipped += len(candidates)
+                continue
+            preferred = current[0]['remnawave_user_id'] if current else ''
+            row = max(candidates, key=lambda item: (
+                str(item.get('id') or item.get('uuid') or '') == preferred,
+                str(item.get('status') or '').upper() == 'ACTIVE',
+                str(item.get('expireAt') or item.get('expiresAt') or ''),
+            ))
+            skipped += len(candidates)-1
             tg = _telegram_id(row)
             if not tg or not RemnawaveClient.owns_user(row, tg):
                 skipped += 1
@@ -205,22 +230,18 @@ async def sync_remna_users_to_sqlite(db_path: str, users: list[dict[str, Any]]) 
                 skipped += 1
                 continue
 
-            cur = await db.execute(
-                'SELECT id, remnawave_user_id FROM subscriptions WHERE telegram_id=? AND remnawave_user_id=? ORDER BY id DESC LIMIT 1',
-                (tg, rw_id),
-            )
-            existing = await cur.fetchone()
-            if not existing:
-                # Major upgrade v2 -> v3 changes user UUID to numeric ID. Telegram ID is
-                # stable, so relink the latest existing subscription instead of creating a duplicate.
-                cur = await db.execute(
-                    'SELECT id, remnawave_user_id FROM subscriptions WHERE telegram_id=? ORDER BY id DESC LIMIT 1',
-                    (tg,),
-                )
-                existing = await cur.fetchone()
-                if existing and str(existing['remnawave_user_id'] or '') != rw_id:
-                    relinked += 1
-
+            existing = current[0] if current else None
+            if existing and str(existing['remnawave_user_id'] or '') != rw_id:
+                relinked += 1
+            if await is_blocked(db, tg):
+                status = 'blocked'
+            if status == 'disabled' and not existing:
+                # A previously revoked gift must not become a permanent ban.
+                revoked = await db.execute_fetchall("SELECT 1 FROM subscriptions WHERE telegram_id=? AND status='revoked'", (tg,))
+                if revoked:
+                    skipped += 1
+                    continue
+            await supersede_current(db, tg, ts, keep_id=existing['id'] if existing else None)
             if existing:
                 await db.execute(
                     'UPDATE subscriptions SET status=?, expires_at=?, remnawave_user_id=?, subscription_url=?, updated_at=? WHERE id=?',

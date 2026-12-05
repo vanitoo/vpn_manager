@@ -15,9 +15,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 
 from app.remnawave import panel_http_session
-from app.admin_db import add_plan, find_user, has_used_trial, init_admin_tables, mark_trial_used, set_subscription_status, update_plan
+from app.admin_db import add_plan, find_user, has_used_trial, init_admin_tables, mark_trial_used, update_plan
 from app.config import get_settings
 from app.checkout import public_plan, create_stars_invoice, invoice_terms
+from app.subscription_state import blocked_user
 from app.db import add_payment, add_subscription, get_active_subscription, get_plan_by_id, get_stats, init_db, list_plans, seed_plans, upsert_user
 from app.keyboards import admin_menu, admin_plan_menu, admin_plans_menu, admin_user_menu, admin_users_menu, after_purchase_menu, main_menu, my_vpn_menu, payment_methods_menu, plan_menu, plans_menu
 from app.provisioning import grant
@@ -109,6 +110,9 @@ async def bbuy(c: CallbackQuery):
 async def bstars(c: CallbackQuery, bot: Bot):
     await c.answer()
     plan = await get_plan_by_id(settings.db_path, int(c.data.split(':')[2]))
+    if await blocked_user(settings.db_path, c.from_user.id):
+        await c.message.answer('Доступ заблокирован. Обратитесь в поддержку.')
+        return
     if 'stars' not in settings.payment_providers or not public_plan(plan):
         await c.message.answer('Оплата этого тарифа недоступна.')
         return
@@ -148,7 +152,9 @@ async def ba(c:CallbackQuery,state:FSMContext):
  if a=='planedit':await state.update_data(field=x[2],pid=int(x[3]));await state.set_state(Form.plan_field);return await c.message.answer('Новое значение?')
  if a=='planadd':await state.set_state(Form.new_title);return await c.message.answer('Название тарифа?')
  if a=='servers':return await c.message.answer('🌍 <b>Серверы</b>\n\nСейчас проверяется доступность API Remnawave. Полная нагрузка нод добавляется после подтверждения endpoint панели.')
- if a in {'block','activate'} and len(x)==3:await set_subscription_status(settings.db_path,int(x[2]),'blocked' if a=='block' else 'active');return await c.message.answer('Статус обновлён.')
+ if a in {'block','activate'} and len(x)==3:
+  from app.admin_user_mutations import linked_access_callback
+  return await linked_access_callback(c, enable=a=='activate')
 @router.message(Form.search)
 async def search(m:Message,state:FSMContext):
  if not admin(m):return

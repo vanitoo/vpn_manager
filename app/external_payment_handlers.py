@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app import runtime
 from app.admin_db import has_used_trial
 from app.checkout import public_plan, invoice_terms, record_unmatched_stars
+from app.subscription_state import blocked_user
 from app.db import add_payment, get_active_pending_payment, get_payment, get_plan_by_id, list_plans, upsert_user
 from app.keyboards import after_purchase_menu, external_payment_menu
 from app.payments import build_provider
@@ -41,6 +42,9 @@ async def choose_payment(callback: CallbackQuery) -> None:
 @router.callback_query(F.data == 'trial')
 async def activate_trial(callback: CallbackQuery) -> None:
     await callback.answer('Создаю тестовый доступ')
+    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
+        await callback.message.answer('Доступ заблокирован. Обратитесь в поддержку.')
+        return
     if await has_used_trial(runtime.settings.db_path, callback.from_user.id):
         await callback.message.answer('Тестовый доступ уже использован.')
         return
@@ -50,7 +54,12 @@ async def activate_trial(callback: CallbackQuery) -> None:
         return
     user = await upsert_user(runtime.settings.db_path, telegram_id=callback.from_user.id, username=callback.from_user.username, full_name=callback.from_user.full_name)
     plan = {**plans[0], 'duration_days': runtime.TRIAL_DAYS}
-    subscription = await runtime.provision(user, callback.from_user.id, plan, True)
+    try:
+        subscription = await runtime.provision(user, callback.from_user.id, plan, True)
+    except Exception:
+        log.exception('Trial activation did not complete')
+        await callback.message.answer('Не удалось подтвердить тестовый доступ. Проверьте «Мой VPN» или обратитесь в поддержку.')
+        return
     url = subscription.get('subscription_url') or ''
     await callback.message.answer(
         '🎁 <b>Тестовый доступ на 24 часа активирован.</b>\n\nНажмите кнопку ниже, чтобы открыть VPN-подписку.',
@@ -102,6 +111,9 @@ async def stars_paid(message: Message) -> None:
 @router.callback_query(F.data.startswith('pay:yookassa:') | F.data.startswith('pay:cryptomus:'))
 async def create_external_payment(callback: CallbackQuery) -> None:
     await callback.answer('Создаю платёж')
+    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
+        await callback.message.answer('Доступ заблокирован. Обратитесь в поддержку.')
+        return
     _, provider_name, plan_id_raw = callback.data.split(':', 2)
     plan_id = int(plan_id_raw)
     plan = await get_plan_by_id(runtime.settings.db_path, plan_id)

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import aiosqlite
 
 from app.db import get_plan_by_id
+from app.subscription_state import blocked_user
 
 
 def public_plan(plan):
@@ -37,6 +38,8 @@ async def invoice_terms(db_path, payload, telegram_id, currency, amount, *, chec
         if row['telegram_id'] != telegram_id or row['total_stars'] != amount:
             return None
         if checkout:
+            if await blocked_user(db_path, telegram_id):
+                return None
             if row['expires_at'] <= datetime.now(timezone.utc).isoformat():
                 return None
             if not public_plan(await get_plan_by_id(db_path, row['plan_id'])):

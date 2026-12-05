@@ -125,7 +125,7 @@ async def _due_reminders(db_path: str, *, now: datetime, lookback_hours: int, li
         db.row_factory = aiosqlite.Row
         async with db.execute('SELECT * FROM reminder_rules WHERE is_enabled=1 ORDER BY offset_hours') as cur:
             rules = [dict(row) for row in await cur.fetchall()]
-        async with db.execute("SELECT id, telegram_id, expires_at FROM subscriptions WHERE status='active' ORDER BY expires_at") as cur:
+        async with db.execute("SELECT id, telegram_id, expires_at FROM subscriptions WHERE status='active' AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.telegram_id=subscriptions.telegram_id) ORDER BY expires_at") as cur:
             subscriptions = [dict(row) for row in await cur.fetchall()]
         async with db.execute("SELECT code, telegram_id, subscription_id FROM reminder_events WHERE status IN ('sent','error')") as cur:
             existing = {(row['code'], int(row['telegram_id']), int(row['subscription_id'])) for row in await cur.fetchall()}

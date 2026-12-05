@@ -10,6 +10,12 @@ from app.version import DB_SCHEMA_VERSION
 
 
 CREATE_SQL = '''
+CREATE TABLE IF NOT EXISTS friend_revocations (
+    telegram_id INTEGER PRIMARY KEY, target TEXT NOT NULL, remote_ref TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_blocks (
+    telegram_id INTEGER PRIMARY KEY, blocked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS stars_invoices (
     token TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, plan_id INTEGER NOT NULL,
     price_rub INTEGER NOT NULL, duration_days INTEGER NOT NULL, traffic_gb INTEGER NOT NULL,
@@ -351,8 +357,9 @@ async def get_active_subscription(db_path: str, *, telegram_id: int) -> dict[str
             SELECT s.*, p.title AS plan_title, p.duration_days, p.price_rub
             FROM subscriptions s
             JOIN plans p ON p.id=s.plan_id
-            WHERE s.telegram_id=? AND s.status='active' AND s.expires_at>?
-            ORDER BY s.expires_at DESC LIMIT 1
+            WHERE s.telegram_id=? AND s.status='active' AND julianday(s.expires_at)>julianday(?)
+              AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.telegram_id=s.telegram_id)
+            ORDER BY julianday(s.expires_at) DESC, s.id DESC LIMIT 1
         ''', (telegram_id, now)) as cursor:
             row = await cursor.fetchone()
             return dict(row) if row else None
@@ -382,7 +389,7 @@ async def get_stats(db_path: str) -> dict[str, int]:
             'plans': await count('SELECT COUNT(*) FROM plans'),
             'users': await count('SELECT COUNT(*) FROM users'),
             'subscriptions': await count('SELECT COUNT(*) FROM subscriptions'),
-            'active_subscriptions': await count("SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>datetime('now')"),
+            'active_subscriptions': await count("SELECT COUNT(DISTINCT telegram_id) FROM subscriptions WHERE status='active' AND julianday(expires_at)>julianday('now')"),
             'payments': await count('SELECT COUNT(*) FROM payments'),
             'paid_payments': await count("SELECT COUNT(*) FROM payments WHERE status IN ('paid','succeeded')"),
         }

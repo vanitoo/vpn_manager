@@ -456,7 +456,7 @@ class RemnawaveClient:
             if current and current.get('expireAt'):
                 expire_at = max(expire_at, datetime.fromisoformat(current['expireAt'].replace('Z', '+00:00')))
 
-        traffic_limit_bytes = int(traffic_gb) * 1024 * 1024 * 1024 if int(traffic_gb or 0) > 0 else None
+        traffic_limit_bytes = int(traffic_gb or 0) * 1024 * 1024 * 1024
         configured_strategy = getattr(self.settings, 'remnawave_traffic_limit_strategy', 'MONTH').upper()
         if configured_strategy not in {'NO_RESET', 'DAY', 'WEEK', 'MONTH'}:
             raise RuntimeError(f'Unsupported REMNAWAVE_TRAFFIC_LIMIT_STRATEGY: {configured_strategy}')
@@ -471,8 +471,7 @@ class RemnawaveClient:
         }
         if not current:
             payload['trafficLimitStrategy'] = configured_strategy
-        if traffic_limit_bytes is not None:
-            payload['trafficLimitBytes'] = traffic_limit_bytes
+        payload['trafficLimitBytes'] = traffic_limit_bytes
         if getattr(self.settings, 'remnawave_hwid_device_limit', 0) > 0:
             payload['hwidDeviceLimit'] = self.settings.remnawave_hwid_device_limit
         if getattr(self.settings, 'remnawave_external_squad_uuid', ''):

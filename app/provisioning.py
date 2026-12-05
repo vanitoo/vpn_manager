@@ -2,21 +2,20 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from weakref import WeakValueDictionary
 
 import aiosqlite
 
 from app.db import now_iso
 from app.remnawave import RemnawaveClient
+from app.subscription_state import is_blocked, supersede_current, user_lock
 
-locks = WeakValueDictionary()
 log = logging.getLogger(__name__)
 
 
 async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, charge=None, manual_id=None, granted_by=None):
     if sum((trial, payment_id is not None, bool(charge), bool(manual_id))) != 1:
         raise ValueError('Exactly one grant source is required')
-    lock = locks.setdefault(tid, asyncio.Lock())
+    lock = user_lock(tid)
     async with lock, aiosqlite.connect(settings.db_path) as db:
         db.row_factory = aiosqlite.Row
         if charge:
@@ -35,6 +34,8 @@ async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, char
                 # Pre-journal Stars rows were inserted after the grant.
                 return None
             payment_id = payment['id']
+        if (trial or manual_id) and await is_blocked(db, tid):
+            raise ValueError('Доступ заблокирован администратором')
         if manual_id:
             if not granted_by:
                 raise ValueError('Missing granting administrator')
@@ -43,7 +44,7 @@ async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, char
                 INSERT INTO manual_grant_operations(source,telegram_id,plan_id,granted_by,duration_days)
                 VALUES (?,?,?,?,?) ON CONFLICT(source) DO NOTHING
             """, (key, tid, plan['id'], granted_by, plan['duration_days']))
-            if inserted.rowcount:
+            if inserted.rowcount and not manual_id.startswith('plan:'):
                 other_access = await db.execute_fetchall("""
                     SELECT 1 FROM subscriptions s WHERE s.telegram_id=? AND s.status='active'
                     AND s.expires_at>? AND NOT EXISTS (SELECT 1 FROM trials t WHERE t.subscription_id=s.id)
@@ -71,6 +72,12 @@ async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, char
         if prior and (trial or prior[0][0]):
             rows = await db.execute_fetchall('SELECT * FROM subscriptions WHERE id=?', (prior[0][0],))
             return dict(rows[0]) if rows else None
+        if trial and not await db.execute_fetchall("SELECT 1 FROM provision_queue WHERE source=?", (key,)):
+            existing = await db.execute_fetchall(
+                "SELECT 1 FROM subscriptions WHERE telegram_id=? AND status='active' AND julianday(expires_at)>julianday('now')",
+                (tid,))
+            if existing:
+                raise ValueError('У пользователя уже есть действующая подписка')
         await db.execute("""
             INSERT INTO provision_queue(source,telegram_id,user_id,username,plan_id,days,traffic,payment_id)
             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING
@@ -81,10 +88,18 @@ async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, char
             await db.execute("UPDATE payments SET status='confirmed',paid_at=COALESCE(paid_at,?),updated_at=? WHERE id=?",
                              (ts,ts,payment_id))
         await db.commit()
+        if await is_blocked(db, tid):
+            raise RuntimeError('Доступ заблокирован администратором. Платёж сохранён.')
         return await drain(db, settings, tid, key)
 
 
 async def drain(db, settings, tid, requested=None):
+    if await is_blocked(db, tid):
+        return None
+    if await db.execute_fetchall('SELECT 1 FROM friend_revocations WHERE telegram_id=?', (tid,)):
+        if requested:
+            raise RuntimeError('Ожидается завершение отзыва доступа')
+        return None
     client = RemnawaveClient(settings)
     rows = await db.execute_fetchall('SELECT * FROM provision_queue WHERE telegram_id=? ORDER BY id', (tid,))
     for row in rows:
@@ -101,6 +116,7 @@ async def drain(db, settings, tid, requested=None):
             raise RuntimeError('Remnawave returned incomplete subscription details')
         expires = datetime.fromisoformat(access.raw['expireAt'].replace('Z', '+00:00'))
         ts = now_iso()
+        await supersede_current(db, tid, ts)
         cursor = await db.execute("""
             INSERT INTO subscriptions(user_id,telegram_id,plan_id,starts_at,expires_at,
                 traffic_limit_gb,remnawave_user_id,subscription_url,created_at,updated_at)
@@ -108,13 +124,9 @@ async def drain(db, settings, tid, requested=None):
         """, (row['user_id'], tid, row['plan_id'], (expires-timedelta(days=row['days'])).isoformat(),
               expires.isoformat(), row['traffic'], access.remnawave_user_id, access.subscription_url, ts, ts))
         sid = cursor.lastrowid
-        if row['source'].startswith('manual:'):
-            # Replace only earlier friend entitlements. Their audit rows remain available.
-            await db.execute("""
-                UPDATE subscriptions SET status='superseded',updated_at=?
-                WHERE id IN (SELECT subscription_id FROM access_grants
-                             WHERE telegram_id=? AND kind='friend' AND status='active')
-            """, (ts, tid))
+        if row['source'].startswith('manual:plan:'):
+            await db.execute('UPDATE manual_grant_operations SET subscription_id=? WHERE source=?', (sid, row['source']))
+        elif row['source'].startswith('manual:'):
             await db.execute("UPDATE access_grants SET status='superseded' WHERE telegram_id=? AND kind='friend' AND status='active'", (tid,))
             await db.execute("""
                 INSERT INTO access_grants(telegram_id,subscription_id,plan_id,granted_by,granted_at)
@@ -139,8 +151,15 @@ async def retry_loop(settings):
             async with aiosqlite.connect(settings.db_path) as db:
                 db.row_factory = aiosqlite.Row
                 pending = await db.execute_fetchall('SELECT DISTINCT telegram_id FROM provision_queue')
+                revocations = await db.execute_fetchall('SELECT telegram_id FROM friend_revocations')
+            from app.admin_user_mutations import revoke_friend
+            for (tid,) in revocations:
+                try:
+                    await revoke_friend(tid)
+                except Exception:
+                    log.exception('Could not resume friend revocation for %s', tid)
             for (tid,) in pending:
-                lock = locks.setdefault(tid, asyncio.Lock())
+                lock = user_lock(tid)
                 try:
                     async with lock, aiosqlite.connect(settings.db_path) as db:
                         db.row_factory = aiosqlite.Row

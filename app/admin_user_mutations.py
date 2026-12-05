@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import aiosqlite
@@ -12,13 +12,12 @@ from aiogram.types import CallbackQuery
 from app import runtime
 from app.admin_db import (
     get_active_access_grant,
-    has_other_active_subscription,
-    revoke_access_grant,
 )
 from app.admin_remna_handlers import PENDING_ACTIONS, remna_user_menu
 from app.keyboards import admin_user_menu
 from app.remna_admin import remna_users
 from app.remnawave import RemnawaveClient
+from app.subscription_state import user_lock, supersede_current, is_blocked
 
 router = Router()
 
@@ -103,8 +102,9 @@ async def latest_local_subscription(telegram_id: int) -> dict[str, Any] | None:
 async def set_local_blocked(telegram_id: int) -> int:
     ts = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(runtime.settings.db_path) as db:
+        await db.execute('INSERT OR IGNORE INTO user_blocks VALUES (?,?)', (telegram_id, ts))
         cur = await db.execute(
-            "UPDATE subscriptions SET status='blocked', updated_at=? WHERE telegram_id=? AND status='active'",
+            "UPDATE subscriptions SET status='blocked', updated_at=? WHERE telegram_id=? AND status IN ('active','disabled','limited','expired')",
             (ts, telegram_id),
         )
         await db.commit()
@@ -114,18 +114,16 @@ async def set_local_blocked(telegram_id: int) -> int:
 async def set_local_active(telegram_id: int) -> int:
     ts = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(runtime.settings.db_path) as db:
-        cur = await db.execute(
-            '''
-            UPDATE subscriptions
-            SET status='active', updated_at=?
-            WHERE id=(
-                SELECT id FROM subscriptions
-                WHERE telegram_id=? AND status='blocked'
-                ORDER BY id DESC LIMIT 1
-            )
-            ''',
-            (ts, telegram_id),
-        )
+        cur = await db.execute("""
+            UPDATE subscriptions SET status='active', updated_at=?
+            WHERE id=(SELECT id FROM subscriptions WHERE telegram_id=? AND status IN ('blocked','disabled','limited','expired')
+                      ORDER BY julianday(expires_at) DESC,id DESC LIMIT 1)
+        """, (ts, telegram_id))
+        if cur.rowcount:
+            await supersede_current(db, telegram_id, ts, keep_id=(await db.execute_fetchall(
+                "SELECT id FROM subscriptions WHERE telegram_id=? AND status='active' ORDER BY id DESC LIMIT 1",
+                (telegram_id,)))[0][0])
+        await db.execute('DELETE FROM user_blocks WHERE telegram_id=?', (telegram_id,))
         await db.commit()
         return int(cur.rowcount or 0)
 
@@ -206,111 +204,95 @@ async def choose_primary_ref(
     return remote_ref(max(exact, key=remote_rank))
 
 
-@router.callback_query(F.data.startswith('admin:block:'))
-async def block_linked_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    telegram_id = int(callback.data.rsplit(':', 1)[1])
-    await callback.answer('Блокирую в Remnawave…')
-    local = await latest_local_subscription(telegram_id)
-    preferred_ref = str((local or {}).get('remnawave_user_id') or '')
-    client = RemnawaveClient(runtime.settings)
-    try:
-        refs, _ = await exact_remote_refs_for_telegram(client, telegram_id, preferred_ref)
-        if not refs and preferred_ref:
-            raise RuntimeError(f'Сохранённый Remnawave ID {preferred_ref} не найден в панели')
-        for ref in refs:
-            await remote_action(client, ref, 'disable')
-            await verify_remote_status(client, ref, 'DISABLED')
-        changed = await set_local_blocked(telegram_id)
-    except Exception as exc:
-        await callback.message.answer(
-            '❌ <b>Блокировка не выполнена</b>\n\n'
-            'Локальный статус не изменён, потому что Remnawave не подтвердил операцию.\n\n'
-            f'<code>{esc(type(exc).__name__ + ": " + str(exc))[:1400]}</code>'
-        )
-        return
-    suffix = f'\nRemnawave записей отключено: <b>{len(refs)}</b>' if refs else '\nПользователь не связан с Remnawave — изменён только Bot.'
-    await callback.message.answer(
-        f'🚫 <b>Пользователь заблокирован</b>\n\nTelegram ID: <code>{telegram_id}</code>'
-        f'{suffix}\nЛокальных подписок заблокировано: <b>{changed}</b>',
-        reply_markup=admin_user_menu(telegram_id, False),
-    )
+async def change_linked_access(telegram_id: int, *, enable: bool, preferred_ref: str = ''):
+    """Serialize administrative changes with purchases and background retries."""
+    async with user_lock(telegram_id):
+        local = await latest_local_subscription(telegram_id)
+        preferred_ref = preferred_ref or str((local or {}).get('remnawave_user_id') or '')
+        client = RemnawaveClient(runtime.settings)
+        if not enable:
+            # Persist the block intent before contacting the panel. If the panel fails,
+            # the bot must still refuse any new grants.
+            changed = await set_local_blocked(telegram_id)
+            refs, _ = await exact_remote_refs_for_telegram(client, telegram_id, preferred_ref)
+            if preferred_ref and not refs:
+                raise RuntimeError('Связанный пользователь Remnawave не найден')
+            for ref in refs:
+                await remote_action(client, ref, 'disable')
+                await verify_remote_status(client, ref, 'DISABLED')
+            return changed, refs
 
-
-@router.callback_query(F.data.startswith('admin:activate:'))
-async def activate_linked_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    telegram_id = int(callback.data.rsplit(':', 1)[1])
-    await callback.answer('Активирую в Remnawave…')
-    local = await latest_local_subscription(telegram_id)
-    preferred_ref = str((local or {}).get('remnawave_user_id') or '')
-    client = RemnawaveClient(runtime.settings)
-    try:
         ref = await choose_primary_ref(client, telegram_id, preferred_ref)
         if preferred_ref and not ref:
-            raise RuntimeError(f'Сохранённый Remnawave ID {preferred_ref} не найден в панели')
+            raise RuntimeError('Связанный пользователь Remnawave не найден')
         if ref:
             await remote_action(client, ref, 'enable')
             await verify_remote_status(client, ref, 'ACTIVE')
-        changed = await set_local_active(telegram_id)
-    except Exception as exc:
-        await callback.message.answer(
-            '❌ <b>Активация не выполнена</b>\n\n'
-            'Локальный статус не изменён, потому что Remnawave не подтвердил операцию.\n\n'
-            f'<code>{esc(type(exc).__name__ + ": " + str(exc))[:1400]}</code>'
-        )
+        return await set_local_active(telegram_id), [ref] if ref else []
+
+
+async def linked_access_callback(callback: CallbackQuery, *, enable: bool):
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
         return
-    suffix = f'\nRemnawave ID: <code>{esc(ref)}</code>' if ref else '\nПользователь не связан с Remnawave — изменён только Bot.'
+    telegram_id = int(callback.data.rsplit(':', 1)[1])
+    await callback.answer('Активирую…' if enable else 'Блокирую…')
+    try:
+        changed, refs = await change_linked_access(telegram_id, enable=enable)
+    except Exception as exc:
+        note = 'Блокировка Bot сохраняется до подтверждения активации.' if enable else 'Bot заблокирован, отключение в Remnawave пока не подтверждено. Повторите блокировку.'
+        await callback.message.answer(f'⚠️ {note}\n<code>{esc(str(exc))[:1200]}</code>')
+        return
     await callback.message.answer(
-        f'✅ <b>Пользователь активирован</b>\n\nTelegram ID: <code>{telegram_id}</code>'
-        f'{suffix}\nЛокальных подписок активировано: <b>{changed}</b>\n\n'
-        'Срок подписки этой кнопкой не продлевается.',
-        reply_markup=admin_user_menu(telegram_id, True),
-    )
+        f"{'✅ Активирован' if enable else '🚫 Заблокирован'}: <code>{telegram_id}</code>\n"
+        f"Remnawave: {len(refs)} записей; SQLite: {changed}",
+        reply_markup=admin_user_menu(telegram_id, enable))
+
+
+@router.callback_query(F.data.startswith('admin:block:'))
+async def block_linked_user(callback: CallbackQuery):
+    await linked_access_callback(callback, enable=False)
+
+
+@router.callback_query(F.data.startswith('admin:activate:'))
+async def activate_linked_user(callback: CallbackQuery):
+    await linked_access_callback(callback, enable=True)
+
+
+async def direct_access_callback(callback: CallbackQuery, *, enable: bool):
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    user_ref = callback.data.split(':', 3)[3]
+    await callback.answer('Активирую…' if enable else 'Блокирую…')
+    client = RemnawaveClient(runtime.settings)
+    try:
+        row = await remote_by_ref(client, user_ref)
+        if not row:
+            raise RuntimeError('Пользователь Remnawave не найден')
+        tg = remote_tg(row)
+        if tg:
+            if not RemnawaveClient.owns_user(row, tg):
+                raise RuntimeError('Конфликт идентификаторов')
+            await change_linked_access(tg, enable=enable, preferred_ref=user_ref)
+        else:
+            await remote_action(client, user_ref, 'enable' if enable else 'disable')
+            await verify_remote_status(client, user_ref, 'ACTIVE' if enable else 'DISABLED')
+    except Exception as exc:
+        await callback.message.answer(f'⚠️ Операция не подтверждена: <code>{esc(str(exc))[:1200]}</code>')
+        return
+    await callback.message.answer('✅ Пользователь активирован.' if enable else '🚫 Пользователь заблокирован.',
+                                  reply_markup=remna_user_menu(user_ref))
 
 
 @router.callback_query(F.data.startswith('admin:remna:block:'))
-async def block_direct_remna_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    user_ref = callback.data.split(':', 3)[3]
-    await callback.answer('Блокирую в Remnawave…')
-    client = RemnawaveClient(runtime.settings)
-    try:
-        await remote_action(client, user_ref, 'disable')
-        row = await verify_remote_status(client, user_ref, 'DISABLED')
-        tg = remote_tg(row)
-        if tg:
-            await set_local_blocked(tg)
-    except Exception as exc:
-        await callback.message.answer(f'❌ Ошибка блокировки: <code>{esc(type(exc).__name__ + ": " + str(exc))[:1400]}</code>')
-        return
-    await callback.message.answer('🚫 Пользователь заблокирован в Remnawave и синхронизирован с Bot.', reply_markup=remna_user_menu(user_ref))
+async def block_direct_remna_user(callback: CallbackQuery):
+    await direct_access_callback(callback, enable=False)
 
 
 @router.callback_query(F.data.startswith('admin:remna:activate:'))
-async def activate_direct_remna_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    user_ref = callback.data.split(':', 3)[3]
-    await callback.answer('Активирую в Remnawave…')
-    client = RemnawaveClient(runtime.settings)
-    try:
-        await remote_action(client, user_ref, 'enable')
-        row = await verify_remote_status(client, user_ref, 'ACTIVE')
-        tg = remote_tg(row)
-        if tg:
-            await set_local_active(tg)
-    except Exception as exc:
-        await callback.message.answer(f'❌ Ошибка активации: <code>{esc(type(exc).__name__ + ": " + str(exc))[:1400]}</code>')
-        return
-    await callback.message.answer('✅ Пользователь активирован в Remnawave и синхронизирован с Bot.', reply_markup=remna_user_menu(user_ref))
+async def activate_direct_remna_user(callback: CallbackQuery):
+    await direct_access_callback(callback, enable=True)
 
 
 @router.callback_query(F.data.startswith('admin:remna:set_squad:'))
@@ -340,44 +322,91 @@ async def set_direct_remna_squad(callback: CallbackQuery) -> None:
     )
 
 
+async def revoke_friend(telegram_id: int):
+    db_path = runtime.settings.db_path
+    async with user_lock(telegram_id), aiosqlite.connect(db_path) as db:
+        db.row_factory = aiosqlite.Row
+        now = datetime.now(timezone.utc)
+        pending = await db.execute_fetchall('SELECT * FROM friend_revocations WHERE telegram_id=?', (telegram_id,))
+        grant = await get_active_access_grant(db_path, telegram_id)
+        if not pending and not grant:
+            return None
+        if not pending and await db.execute_fetchall(
+            'SELECT 1 FROM provision_queue WHERE telegram_id=? AND target IS NOT NULL', (telegram_id,)
+        ):
+            raise RuntimeError('Сначала дождитесь завершения предыдущей операции выдачи')
+        client = RemnawaveClient(runtime.settings)
+        ref = str(pending[0]['remote_ref'] if pending else grant['remnawave_user_id'])
+        remote = await remote_by_ref(client, ref)
+        if not remote or not RemnawaveClient.owns_user(remote, telegram_id):
+            raise RuntimeError('Remnawave ownership could not be verified')
+        if pending:
+            target = datetime.fromisoformat(pending[0]['target'])
+        else:
+            gifts = await db.execute_fetchall("""
+                SELECT s.starts_at,s.expires_at FROM access_grants g
+                JOIN subscriptions s ON s.id=g.subscription_id
+                WHERE g.telegram_id=? AND g.kind='friend' AND g.status IN ('active','superseded')
+            """, (telegram_id,))
+            remaining = timedelta()
+            for gift in gifts:
+                start = datetime.fromisoformat(gift['starts_at'])
+                end = datetime.fromisoformat(gift['expires_at'])
+                remaining += max(timedelta(), end-max(now,start))
+            if not remote_expire(remote):
+                raise RuntimeError('Не удалось получить срок Remnawave')
+            target = max(now, datetime.fromtimestamp(remote_expire(remote), timezone.utc)-remaining)
+            await db.execute('INSERT INTO friend_revocations VALUES (?,?,?)', (telegram_id,target.isoformat(),ref))
+            await db.commit()
+        if target <= now:
+            await remote_action(client, ref, 'disable')
+            await verify_remote_status(client, ref, 'DISABLED')
+        await client.patch_user(ref, {'expireAt': client._to_iso(target)})
+        confirmed = await remote_by_ref(client, ref)
+        if not confirmed or abs(remote_expire(confirmed)-target.timestamp()) > 1:
+            raise RuntimeError('Remnawave не подтвердил новый срок')
+        ts = now.isoformat()
+        current = await db.execute_fetchall("""
+            SELECT id FROM subscriptions WHERE telegram_id=? AND status IN ('active','blocked','superseded')
+            AND id NOT IN (SELECT subscription_id FROM access_grants WHERE telegram_id=? AND kind='friend')
+            ORDER BY julianday(expires_at) DESC,id DESC LIMIT 1
+        """, (telegram_id,telegram_id))
+        await db.execute("""
+            UPDATE subscriptions SET status='revoked',updated_at=? WHERE id IN
+            (SELECT subscription_id FROM access_grants WHERE telegram_id=? AND kind='friend' AND status IN ('active','superseded'))
+        """, (ts,telegram_id))
+        await db.execute("""
+            UPDATE access_grants SET status='revoked',revoked_at=?
+            WHERE telegram_id=? AND kind='friend' AND status IN ('active','superseded')
+        """, (ts,telegram_id))
+        if target > now and (current or grant):
+            sid = current[0]['id'] if current else grant['subscription_id']
+            await supersede_current(db, telegram_id, ts, keep_id=sid)
+            status = 'blocked' if await is_blocked(db, telegram_id) else 'active'
+            await db.execute('UPDATE subscriptions SET status=?,expires_at=?,updated_at=? WHERE id=?',
+                             (status,target.isoformat(),ts,sid))
+        else:
+            await supersede_current(db, telegram_id, ts)
+        await db.execute('DELETE FROM friend_revocations WHERE telegram_id=?', (telegram_id,))
+        await db.commit()
+        return target
+
+
 @router.callback_query(F.data.startswith('admin:friend:revoke:'))
-async def revoke_friend_access_safely(callback: CallbackQuery) -> None:
+async def revoke_friend_access_safely(callback: CallbackQuery):
     if not runtime.admin(callback):
         await callback.answer('Нет доступа', show_alert=True)
         return
     telegram_id = int(callback.data.rsplit(':', 1)[1])
-    grant = await get_active_access_grant(runtime.settings.db_path, telegram_id)
-    if not grant:
-        await callback.answer('Активная бесплатная выдача не найдена', show_alert=True)
+    await callback.answer('Отзываю бесплатный доступ…')
+    try:
+        target = await revoke_friend(telegram_id)
+    except Exception as exc:
+        await callback.message.answer(f'⚠️ Отзыв не подтверждён. Повторите операцию. <code>{esc(str(exc))[:1200]}</code>',
+                                      reply_markup=admin_user_menu(telegram_id, True, True))
         return
-    user_ref = str(grant.get('remnawave_user_id') or '')
-    has_other_access = await has_other_active_subscription(
-        runtime.settings.db_path,
-        telegram_id,
-        int(grant['subscription_id']),
-    )
-    await callback.answer('Отключаю доступ…')
-    if user_ref and not has_other_access:
-        client = RemnawaveClient(runtime.settings)
-        try:
-            remote = await remote_by_ref(client, user_ref)
-            if not remote or not RemnawaveClient.owns_user(remote, telegram_id):
-                raise RuntimeError('Remnawave ownership could not be verified')
-            await remote_action(client, user_ref, 'disable')
-            await verify_remote_status(client, user_ref, 'DISABLED')
-        except Exception as exc:
-            await callback.message.answer(
-                '❌ <b>Доступ не отключён</b>\n\n'
-                'Remnawave не подтвердил блокировку, поэтому локальная выдача сохранена.\n\n'
-                f'<code>{esc(type(exc).__name__ + ": " + str(exc))[:1400]}</code>'
-            )
-            return
-    revoked = await revoke_access_grant(runtime.settings.db_path, telegram_id)
-    if not revoked:
-        await callback.message.answer('⚠️ Remnawave обновлён, но локальная выдача уже отсутствовала.')
+    if target is None:
+        await callback.message.answer('Активная бесплатная выдача не найдена.')
         return
-    await callback.message.answer(
-        f'⛔ Бесплатный доступ пользователя <code>{telegram_id}</code> отключён'
-        + (' в Remnawave и Bot.' if user_ref and not has_other_access else ' в Bot; другая активная подписка Remnawave сохранена.'),
-        reply_markup=admin_user_menu(telegram_id, False, False),
-    )
+    await callback.message.answer(f'✅ Бесплатные дни отозваны. Доступ до <b>{target.isoformat()[:16]}</b>.',
+                                  reply_markup=admin_user_menu(telegram_id,target>datetime.now(timezone.utc),False))

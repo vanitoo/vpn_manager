@@ -5,6 +5,7 @@ from aiogram.filters import CommandStart
 from aiogram.types import CallbackQuery, Message
 
 from app import runtime
+from app.subscription_state import blocked_user
 from app.keyboards import main_menu
 from app.start_content import DEFAULT_ACTIVE_TEXT, DEFAULT_GUEST_TEXT, get_start_content
 
@@ -18,6 +19,9 @@ async def render_start(message: Message, telegram_id: int) -> None:
         username=message.chat.username if message.chat.type == 'private' else None,
         full_name=message.chat.full_name,
     )
+    if await blocked_user(runtime.settings.db_path, telegram_id):
+        await message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        return
     subscription = await runtime.get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
     trial_available = not await runtime.has_used_trial(runtime.settings.db_path, telegram_id)
     cfg = await get_start_content(runtime.settings.db_path)

@@ -143,7 +143,7 @@ async def local_users() -> list[dict[str, Any]]:
     query = '''
         SELECT u.*,
                (SELECT s.id FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) AS subscription_id,
-               (SELECT s.status FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) AS subscription_status,
+               CASE WHEN EXISTS (SELECT 1 FROM user_blocks b WHERE b.telegram_id=u.telegram_id) THEN 'blocked' ELSE (SELECT s.status FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) END AS subscription_status,
                (SELECT s.expires_at FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) AS expires_at,
                (SELECT s.subscription_url FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) AS subscription_url,
                (SELECT s.remnawave_user_id FROM subscriptions s WHERE s.telegram_id=u.telegram_id ORDER BY s.id DESC LIMIT 1) AS remnawave_user_id,

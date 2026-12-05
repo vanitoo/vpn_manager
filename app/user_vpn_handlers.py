@@ -4,6 +4,7 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from app import runtime
+from app.subscription_state import blocked_user
 from app.admin_db import has_used_trial
 from app.db import get_active_subscription, upsert_user
 from app.keyboards import main_menu, support_menu
@@ -51,6 +52,9 @@ def payment_history_menu() -> InlineKeyboardMarkup:
 
 async def show_user_home(callback: CallbackQuery) -> None:
     await upsert_user(runtime.settings.db_path, telegram_id=callback.from_user.id, username=callback.from_user.username, full_name=callback.from_user.full_name)
+    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
+        await callback.message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        return
     sub = await get_active_subscription(runtime.settings.db_path, telegram_id=callback.from_user.id)
     trial_available = False if sub else not await has_used_trial(runtime.settings.db_path, callback.from_user.id)
     if sub:
@@ -82,6 +86,9 @@ async def my_vpn(callback: CallbackQuery) -> None:
         username=callback.from_user.username,
         full_name=callback.from_user.full_name,
     )
+    if await blocked_user(runtime.settings.db_path, telegram_id):
+        await callback.message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        return
     sub = await get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
     if not sub:
         trial_available = not await has_used_trial(runtime.settings.db_path, telegram_id)

@@ -80,8 +80,8 @@ async def local_dashboard() -> dict[str, int]:
         now = datetime.now(timezone.utc).isoformat()
         return {
             'users': await count('SELECT COUNT(*) FROM users'),
-            'active': await count("SELECT COUNT(*) FROM subscriptions WHERE status='active' AND expires_at>datetime('now')"),
-            'blocked': await count("SELECT COUNT(*) FROM subscriptions WHERE status='blocked'"),
+            'active': await count("SELECT COUNT(DISTINCT telegram_id) FROM subscriptions WHERE status='active' AND julianday(expires_at)>julianday('now')"),
+            'blocked': await count("SELECT COUNT(*) FROM user_blocks"),
             'payments': await count("SELECT COUNT(*) FROM payments WHERE status IN ('paid','succeeded')"),
             'trials': await count('SELECT COUNT(*) FROM trials'),
             'plans_public': await count("SELECT COUNT(*) FROM plans WHERE COALESCE(is_public,1)=1 AND slug!='remna-import'"),

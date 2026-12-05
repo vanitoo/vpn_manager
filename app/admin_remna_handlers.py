@@ -8,6 +8,8 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 from app import runtime
+from app.db import now_iso, upsert_user
+import aiosqlite
 from app.keyboards import admin_menu, admin_remna_menu
 from app.remna_admin import fmt_bytes, list_admin_plans, remna_nodes, remna_squads, remna_stats, remna_users, squads_text, sync_remna_users_to_sqlite, traffic_limit, traffic_used
 from app.remnawave import RemnawaveClient
@@ -260,7 +262,7 @@ async def admin_set_squad(callback: CallbackQuery) -> None:
         return
     await callback.answer('Меняю squad')
     try:
-        await RemnawaveClient(runtime.settings).patch_user(uid, {'activeInternalSquads': [squad_id], 'status': 'ACTIVE'})
+        await RemnawaveClient(runtime.settings).patch_user(uid, {'activeInternalSquads': [squad_id]})
         await callback.message.answer(f'✅ Squad изменён.\n<code>{esc(squad_id)}</code>', reply_markup=remna_user_menu(uid))
     except Exception as exc:
         await callback.message.answer(f'Ошибка смены squad: <code>{esc(str(exc))[:1000]}</code>')
@@ -294,15 +296,35 @@ async def admin_set_plan(callback: CallbackQuery) -> None:
     plans = await list_admin_plans(runtime.settings.db_path)
     plan = next((p for p in plans if str(p['id']) == plan_id_raw), None)
     user = await get_remna_user(uid)
-    if not plan or not user:
+    if not plan or not user or not plan.get('is_active'):
         await callback.message.answer('План или пользователь не найден.')
+        return
+    tg = RemnawaveClient._user_telegram_id(user)
+    if tg:
+        if not RemnawaveClient.owns_user(user, tg):
+            await callback.answer('Конфликт идентификаторов', show_alert=True)
+            return
+        await callback.answer('Назначаю тариф')
+        try:
+            client = RemnawaveClient(runtime.settings)
+            canonical = await client._find_existing_user(telegram_id=tg, username=None)
+            if not canonical or str(canonical.get('id') or canonical.get('uuid')) != str(uid):
+                raise RuntimeError('Выбранная запись не является основной для Telegram ID')
+            async with aiosqlite.connect(runtime.settings.db_path) as db:
+                db.row_factory = aiosqlite.Row
+                rows = await db.execute_fetchall('SELECT * FROM users WHERE telegram_id=?', (tg,))
+            local = dict(rows[0]) if rows else await upsert_user(
+                runtime.settings.db_path, telegram_id=tg, username=user.get('username'), full_name=None)
+            subscription = await runtime.provision(local, tg, plan, manual_id=f'plan:{key}', granted_by=callback.from_user.id)
+            await callback.message.answer(f"✅ Тариф назначен. До: <b>{esc(subscription['expires_at'])}</b>", reply_markup=remna_user_menu(uid))
+        except Exception as exc:
+            await callback.message.answer(f'Не удалось подтвердить выдачу: <code>{esc(str(exc))[:1000]}</code>')
         return
     current_expire = parse_expire(str(user.get('expireAt') or user.get('expiresAt') or ''))
     start = current_expire if current_expire > datetime.now(timezone.utc) else datetime.now(timezone.utc)
     expire = start + timedelta(days=int(plan['duration_days']))
-    changes = {'status': 'ACTIVE', 'expireAt': to_iso(expire)}
-    if int(plan.get('traffic_gb') or 0) > 0:
-        changes['trafficLimitBytes'] = int(plan['traffic_gb']) * 1024 * 1024 * 1024
+    changes = {'expireAt': to_iso(expire)}
+    changes['trafficLimitBytes'] = int(plan.get('traffic_gb') or 0) * 1024 * 1024 * 1024
     await callback.answer('Назначаю тариф')
     try:
         await RemnawaveClient(runtime.settings).patch_user(uid, changes)
@@ -317,8 +339,9 @@ async def admin_sync(callback: CallbackQuery) -> None:
         await callback.answer('Нет доступа', show_alert=True)
         return
     await callback.answer('Синхронизация')
+    observed_at = now_iso()
     rows = await remna_users(RemnawaveClient(runtime.settings), limit=1000)
-    result = await sync_remna_users_to_sqlite(runtime.settings.db_path, rows)
+    result = await sync_remna_users_to_sqlite(runtime.settings.db_path, rows, observed_at=observed_at)
     text = '🔄 <b>Синхронизация Remna → Bot</b>\n\n' + '\n'.join(f'{k}: {v}' for k, v in result.items())
     await callback.message.answer(text, reply_markup=admin_remna_menu())
 

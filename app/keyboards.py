@@ -1,8 +1,10 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
-def main_menu(*, active: bool = False, trial_available: bool = True) -> InlineKeyboardMarkup:
+def main_menu(*, active: bool = False, trial_available: bool = True, blocked: bool = False) -> InlineKeyboardMarkup:
     rows = []
+    if blocked:
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='❓ Помощь', callback_data='help')]])
     if active:
         rows += [[InlineKeyboardButton(text='🔑 Мой VPN', callback_data='my_vpn')], [InlineKeyboardButton(text='💳 Продлить доступ', callback_data='plans')]]
     else:
