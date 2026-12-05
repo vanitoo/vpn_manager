@@ -10,6 +10,18 @@ from app.version import DB_SCHEMA_VERSION
 
 
 CREATE_SQL = '''
+CREATE TABLE IF NOT EXISTS stars_invoices (
+    token TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, plan_id INTEGER NOT NULL,
+    price_rub INTEGER NOT NULL, duration_days INTEGER NOT NULL, traffic_gb INTEGER NOT NULL,
+    total_stars INTEGER NOT NULL, expires_at TEXT NOT NULL, checkout_at TEXT
+);
+CREATE TABLE IF NOT EXISTS external_payment_terms (
+    payment_id INTEGER PRIMARY KEY, duration_days INTEGER NOT NULL, traffic_gb INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS unmatched_stars (
+    charge TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, payload TEXT NOT NULL,
+    currency TEXT NOT NULL, amount INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS manual_grant_operations (
     source TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, plan_id INTEGER NOT NULL,
     granted_by INTEGER NOT NULL, duration_days INTEGER NOT NULL, subscription_id INTEGER
@@ -234,6 +246,7 @@ async def add_payment(
     payload: dict[str, Any] | str = '',
     telegram_payment_charge_id: str | None = None,
     provider_payment_charge_id: str | None = None,
+    plan_terms: dict[str, Any] | None = None,
 ) -> int:
     ts = now_iso()
     payload_text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
@@ -247,8 +260,12 @@ async def add_payment(
             provider, provider_payment_id, user_id, telegram_id, plan_id, amount_rub, currency, status, payment_url,
             payload_text, telegram_payment_charge_id, provider_payment_charge_id, ts, ts, ts if status == 'paid' else None,
         ))
+        payment_id = int(cursor.lastrowid)
+        if plan_terms is not None:
+            await db.execute('INSERT INTO external_payment_terms VALUES (?,?,?)',
+                             (payment_id, plan_terms['duration_days'], plan_terms.get('traffic_gb') or 0))
         await db.commit()
-        return int(cursor.lastrowid)
+        return payment_id
 
 
 async def get_payment(db_path: str, payment_id: int) -> dict[str, Any] | None:

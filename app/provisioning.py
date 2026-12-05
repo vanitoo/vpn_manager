@@ -76,6 +76,10 @@ async def grant(settings, user, tid, plan, *, trial=False, payment_id=None, char
             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING
         """, (key, tid, user['id'], user.get('username'), plan['id'], plan['duration_days'],
               plan.get('traffic_gb') or 0, payment_id))
+        if payment_id is not None:
+            ts = now_iso()
+            await db.execute("UPDATE payments SET status='confirmed',paid_at=COALESCE(paid_at,?),updated_at=? WHERE id=?",
+                             (ts,ts,payment_id))
         await db.commit()
         return await drain(db, settings, tid, key)
 

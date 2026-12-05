@@ -18,6 +18,7 @@ from app.access_control import AccessControlMiddleware
 from app.remnawave import panel_http_session
 from app.node_monitor import monitor_loop
 from app.provisioning import retry_loop
+from app.payment_reconcile import reconciliation_loop
 from app.admin_mailing_handlers import router as admin_mailing_router
 from app.admin_ops import router as admin_ops_router
 from app.admin_plan_handlers import router as admin_plan_router
@@ -117,7 +118,7 @@ async def main() -> None:
     dp.callback_query.outer_middleware(AccessControlMiddleware())
     dp.message.outer_middleware(AccessControlMiddleware())
     dp.callback_query.outer_middleware(DeleteOldMenuMiddleware())
-    dp.include_router(common_fsm_router); dp.include_router(support_router); dp.include_router(user_vpn_router); dp.include_router(faq_router); dp.include_router(external_payment_router); dp.include_router(backup_router)
+    dp.include_router(common_fsm_router); dp.include_router(external_payment_router); dp.include_router(support_router); dp.include_router(user_vpn_router); dp.include_router(faq_router); dp.include_router(backup_router)
     dp.include_router(start_content_admin_router)
     dp.include_router(admin_user_mutations_router); dp.include_router(admin_users_router); dp.include_router(admin_ops_router); dp.include_router(admin_squads_router); dp.include_router(admin_mailing_router); dp.include_router(admin_plan_router); dp.include_router(admin_remna_router)
     dp.include_router(start_screen_router)
@@ -138,6 +139,7 @@ async def main() -> None:
         if runtime.settings.startup_alerts_enabled:
             await notify_admins(bot, f'🟢 <b>{version_line()} запущен</b>\n\nBuild: <code>{BUILD_DATE}</code>\nBot: @{me.username}\nРежим: <b>polling / local</b>\nПлатежи: <code>{", ".join(runtime.settings.payment_providers)}</code>\nВремя: <code>{started_at}</code>')
         workers.append(asyncio.create_task(retry_loop(runtime.settings), name='provision-retries'))
+        workers.append(asyncio.create_task(reconciliation_loop(bot), name='payment-reconcile'))
         if runtime.settings.node_alerts_enabled and runtime.settings.admin_ids and runtime.settings.remnawave_base_url and runtime.settings.remnawave_api_token:
             workers.append(asyncio.create_task(monitor_loop(bot, runtime.settings), name='node-monitor'))
         await dp.start_polling(bot)

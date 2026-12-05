@@ -99,6 +99,6 @@ class YooKassaProvider:
             provider=self.name,
             provider_payment_id=provider_payment_id,
             status=status,
-            paid=status == 'succeeded' or bool(data.get('paid') and status in {'succeeded', 'waiting_for_capture'}),
+            paid=status == 'succeeded' and bool(data.get('paid')),
             raw=data,
         )

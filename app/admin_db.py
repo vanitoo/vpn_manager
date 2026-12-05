@@ -212,6 +212,8 @@ async def plan_usage_counts(db_path: str, plan_id: int) -> dict[str, int]:
             'subscriptions': await count('subscriptions'),
             'payments': await count('payments'),
             'grants': await count('access_grants'),
+            'invoices': await count('stars_invoices'),
+            'queued': await count('provision_queue'),
         }
 
 

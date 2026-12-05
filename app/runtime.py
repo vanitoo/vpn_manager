@@ -17,6 +17,7 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from app.remnawave import panel_http_session
 from app.admin_db import add_plan, find_user, has_used_trial, init_admin_tables, mark_trial_used, set_subscription_status, update_plan
 from app.config import get_settings
+from app.checkout import public_plan, create_stars_invoice, invoice_terms
 from app.db import add_payment, add_subscription, get_active_subscription, get_plan_by_id, get_stats, init_db, list_plans, seed_plans, upsert_user
 from app.keyboards import admin_menu, admin_plan_menu, admin_plans_menu, admin_user_menu, admin_users_menu, after_purchase_menu, main_menu, my_vpn_menu, payment_methods_menu, plan_menu, plans_menu
 from app.provisioning import grant
@@ -87,16 +88,45 @@ async def bs(c:CallbackQuery):
  await c.answer();ok=RemnawaveClient(settings).is_configured
  await c.message.answer('🌍 <b>Серверы</b>\n\n'+('🟢 Панель подключена.' if ok else '🟡 Панель пока не настроена.'))
 @router.callback_query(F.data.startswith('plan:'))
-async def bplan(c:CallbackQuery):
- await c.answer();p=await get_plan_by_id(settings.db_path,int(c.data.split(':')[1]));await c.message.answer(f"<b>{p['title']}</b>\n\n{p['description']}\n\n📅 {p['duration_days']} дней\n💳 <b>{p['price_rub']} ₽</b> · {stars(int(p['price_rub']))} ⭐",reply_markup=plan_menu(p['id']))
+async def bplan(c: CallbackQuery):
+    await c.answer()
+    plan = await get_plan_by_id(settings.db_path, int(c.data.split(':')[1]))
+    if not public_plan(plan):
+        await c.message.answer('Тариф недоступен.', reply_markup=plans_menu(await list_plans(settings.db_path)))
+        return
+    from html import escape
+    await c.message.answer(
+        f"<b>{escape(plan['title'])}</b>\n\n{escape(plan['description'])}\n\n"
+        f"📅 {plan['duration_days']} дней\n💳 <b>{plan['price_rub']} ₽</b> · {stars(plan['price_rub'])} ⭐",
+        reply_markup=plan_menu(plan['id']))
+
 @router.callback_query(F.data.startswith('buy:'))
-async def bbuy(c:CallbackQuery):await c.answer();await c.message.answer('Выберите оплату:',reply_markup=payment_methods_menu(int(c.data.split(':')[1]),['stars']))
+async def bbuy(c: CallbackQuery):
+    from app.external_payment_handlers import choose_payment
+    await choose_payment(c)
+
 @router.callback_query(F.data.startswith('pay:stars:'))
-async def bstars(c:CallbackQuery,bot:Bot):
- await c.answer();pid=int(c.data.split(':')[2]);p=await get_plan_by_id(settings.db_path,pid)
- await bot.send_invoice(chat_id=c.from_user.id,title=p['title'],description=f"VPN на {p['duration_days']} дней",payload=f'vpn:{pid}',provider_token='',currency='XTR',prices=[LabeledPrice(label=p['title'],amount=stars(int(p['price_rub'])))])
+async def bstars(c: CallbackQuery, bot: Bot):
+    await c.answer()
+    plan = await get_plan_by_id(settings.db_path, int(c.data.split(':')[2]))
+    if 'stars' not in settings.payment_providers or not public_plan(plan):
+        await c.message.answer('Оплата этого тарифа недоступна.')
+        return
+    amount = stars(plan['price_rub'])
+    payload = await create_stars_invoice(settings.db_path, c.from_user.id, plan, amount,
+                                         settings.pending_payment_ttl_minutes)
+    await bot.send_invoice(chat_id=c.from_user.id, title=plan['title'],
+                           description=f"VPN на {plan['duration_days']} дней", payload=payload,
+                           provider_token='', currency='XTR', prices=[LabeledPrice(label=plan['title'], amount=amount)])
+
 @router.pre_checkout_query()
-async def pre(q:PreCheckoutQuery):await q.answer(ok=q.invoice_payload.startswith('vpn:'))
+async def pre(q: PreCheckoutQuery):
+    valid = await invoice_terms(settings.db_path, q.invoice_payload, q.from_user.id,
+                                q.currency, q.total_amount, checkout=True)
+    if valid and 'stars' in settings.payment_providers:
+        await q.answer(ok=True)
+    else:
+        await q.answer(ok=False, error_message='Счёт устарел. Выберите тариф и создайте новый счёт.')
 @router.message(F.successful_payment)
 async def paid(m:Message):
  from app.external_payment_handlers import stars_paid

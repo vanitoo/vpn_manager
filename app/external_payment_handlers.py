@@ -7,9 +7,11 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app import runtime
 from app.admin_db import has_used_trial
+from app.checkout import public_plan, invoice_terms, record_unmatched_stars
 from app.db import add_payment, get_active_pending_payment, get_payment, get_plan_by_id, list_plans, upsert_user
 from app.keyboards import after_purchase_menu, external_payment_menu
 from app.payments import build_provider
+from app.payment_reconcile import confirm_payment
 from app.payments.base import PaymentProviderError
 
 router = Router()
@@ -30,6 +32,9 @@ def payment_methods_keyboard(plan_id: int) -> InlineKeyboardMarkup:
 async def choose_payment(callback: CallbackQuery) -> None:
     await callback.answer()
     plan_id = int(callback.data.split(':', 1)[1])
+    if not public_plan(await get_plan_by_id(runtime.settings.db_path, plan_id)):
+        await callback.message.answer('Тариф недоступен.')
+        return
     await callback.message.answer('Выберите способ оплаты:', reply_markup=payment_methods_keyboard(plan_id))
 
 
@@ -55,11 +60,27 @@ async def activate_trial(callback: CallbackQuery) -> None:
 
 @router.message(F.successful_payment)
 async def stars_paid(message: Message) -> None:
-    payload = message.successful_payment.invoice_payload
-    if not payload.startswith('vpn:'):
+    payment = message.successful_payment
+    payload = payment.invoice_payload
+    plan = await invoice_terms(runtime.settings.db_path, payload, message.from_user.id,
+                               payment.currency, payment.total_amount)
+    # Already-paid legacy invoices must remain recoverable after upgrading.
+    if plan is None and payload.startswith('vpn:') and payload[4:].isdigit():
+        legacy = await get_plan_by_id(runtime.settings.db_path, int(payload[4:]))
+        if (legacy and legacy.get('is_public', 1) and payment.currency == 'XTR'
+                and runtime.stars(legacy['price_rub']) == payment.total_amount):
+            plan = legacy
+    if plan is None:
+        await record_unmatched_stars(runtime.settings.db_path, payment.telegram_payment_charge_id,
+                                     message.from_user.id, payload, payment.currency, payment.total_amount)
+        log.error('Paid Stars invoice requires manual review: telegram_id=%s', message.from_user.id)
+        await message.answer('Оплата получена, но счёт требует проверки специалистом.')
+        for admin_id in runtime.settings.admin_ids:
+            try:
+                await message.bot.send_message(admin_id, f'⚠️ Платёж Stars требует проверки. Telegram ID: {message.from_user.id}')
+            except Exception:
+                log.exception('Could not notify administrator about unmatched payment')
         return
-    plan_id = int(payload.split(':', 1)[1])
-    plan = await get_plan_by_id(runtime.settings.db_path, plan_id)
     user = await upsert_user(runtime.settings.db_path, telegram_id=message.from_user.id, username=message.from_user.username, full_name=message.from_user.full_name)
     try:
         subscription = await runtime.provision(user, message.from_user.id, plan,
@@ -84,7 +105,7 @@ async def create_external_payment(callback: CallbackQuery) -> None:
     _, provider_name, plan_id_raw = callback.data.split(':', 2)
     plan_id = int(plan_id_raw)
     plan = await get_plan_by_id(runtime.settings.db_path, plan_id)
-    if not plan or not int(plan.get('is_active', 0)):
+    if not public_plan(plan) or provider_name not in runtime.settings.payment_providers:
         await callback.message.answer('Тариф не найден или отключён.')
         return
     provider = build_provider(provider_name, runtime.settings)
@@ -107,13 +128,13 @@ async def create_external_payment(callback: CallbackQuery) -> None:
         )
     except PaymentProviderError as exc:
         log.exception('Payment create failed: provider=%s', provider_name)
-        await callback.message.answer(f'Не удалось создать платёж: <code>{str(exc)[:1000]}</code>')
+        await callback.message.answer('Не удалось создать платёж. Попробуйте позже.')
         return
     payment_id = await add_payment(
         runtime.settings.db_path, provider=provider_name, provider_payment_id=created.provider_payment_id,
         user_id=int(user['id']), telegram_id=callback.from_user.id, plan_id=plan_id,
-        amount_rub=int(plan['price_rub']), currency='RUB', status='pending',
-        payment_url=created.payment_url, payload=created.raw,
+        amount_rub=int(plan['price_rub']), currency=runtime.settings.cryptomus_currency if provider_name == 'cryptomus' else 'RUB', status='pending',
+        payment_url=created.payment_url, payload=created.raw, plan_terms=plan,
     )
     await callback.message.answer(
         f"💳 <b>{plan['title']}</b>\n\nСумма: <b>{plan['price_rub']} ₽</b>\nПосле оплаты нажмите «Я оплатил».",
@@ -132,26 +153,27 @@ async def check_external_payment(callback: CallbackQuery) -> None:
     if payment.get('subscription_id'):
         await callback.message.answer('✅ Этот платёж уже обработан.', reply_markup=after_purchase_menu())
         return
-    provider = build_provider(payment['provider'], runtime.settings)
     try:
-        status = await provider.get_status(payment['provider_payment_id'])
-    except PaymentProviderError as exc:
-        await callback.message.answer(f'Не удалось проверить платёж: <code>{str(exc)[:1000]}</code>')
+        outcome, subscription = await confirm_payment(payment_id)
+    except Exception:
+        log.exception('Could not check payment %s', payment_id)
+        await callback.message.answer('Проверка временно недоступна. Попробуйте позже.',
+                                      reply_markup=external_payment_menu(payment_id, payment['payment_url'], payment['plan_id']))
         return
-    if not status.paid:
-        await callback.message.answer(
-            f"Оплата пока не подтверждена. Статус: <b>{status.status or 'pending'}</b>",
-            reply_markup=external_payment_menu(payment_id, payment['payment_url'], int(payment['plan_id'])),
-        )
+    if outcome == 'pending':
+        await callback.message.answer('Оплата пока не подтверждена.',
+                                      reply_markup=external_payment_menu(payment_id, payment['payment_url'], payment['plan_id']))
         return
-    plan = await get_plan_by_id(runtime.settings.db_path, int(payment['plan_id']))
-    user = await upsert_user(runtime.settings.db_path, telegram_id=callback.from_user.id, username=callback.from_user.username, full_name=callback.from_user.full_name)
-    try:
-        subscription = await runtime.provision(user, callback.from_user.id, plan, payment_id=payment_id)
-    except Exception as exc:
-        log.exception('Paid payment provisioning failed: payment_id=%s', payment_id)
-        await callback.message.answer('Оплата подтверждена, но Remnawave не выдал конфигурацию. Платёж сохранён, обратитесь к администратору.\n\n' f'<code>{str(exc)[:800]}</code>')
+    if outcome == 'canceled':
+        await callback.message.answer('Счёт отменён. Откройте тарифы и создайте новый платёж.', reply_markup=after_purchase_menu())
         return
+    if outcome == 'already':
+        await callback.message.answer('✅ Этот платёж уже обработан.', reply_markup=after_purchase_menu())
+        return
+    if outcome != 'paid':
+        await callback.message.answer('Платёж требует проверки. Обратитесь в поддержку.', reply_markup=after_purchase_menu())
+        return
+    plan = await get_plan_by_id(runtime.settings.db_path, payment['plan_id'])
     url = subscription.get('subscription_url') or ''
     await callback.message.answer(
         '✅ <b>Оплата подтверждена. VPN активирован.</b>\n\n'

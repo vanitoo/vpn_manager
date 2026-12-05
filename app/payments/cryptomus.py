@@ -37,7 +37,8 @@ class CryptomusProvider:
         if not self.is_configured:
             raise PaymentProviderError('Cryptomus не настроен: укажите CRYPTOMUS_MERCHANT_ID и CRYPTOMUS_API_KEY')
         async with aiohttp.ClientSession() as session:
-            async with session.post(f'{API_BASE}{path}', json=payload, headers=self._headers(payload), timeout=30) as response:
+            async with session.post(f'{API_BASE}{path}', data=json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode('utf-8'),
+                                    headers=self._headers(payload), timeout=30) as response:
                 data = await response.json(content_type=None)
                 if response.status >= 400 or data.get('state') == 1:
                     raise PaymentProviderError(f'Cryptomus API error {response.status}: {data}')
