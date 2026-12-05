@@ -14,6 +14,8 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery, TelegramObject
 
 from app import runtime
+from app.node_monitor import monitor_loop
+from app.provisioning import retry_loop
 from app.admin_mailing_handlers import router as admin_mailing_router
 from app.admin_ops import router as admin_ops_router
 from app.admin_plan_handlers import router as admin_plan_router
@@ -120,6 +122,7 @@ async def main() -> None:
     dp.include_router(runtime.router)
 
     started_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'); mailing_task: asyncio.Task[None] | None = None
+    workers = []
     try:
         if runtime.settings.delete_webhook_on_start:
             log.info('Deleting webhook. drop_pending=%s', runtime.settings.drop_pending_updates); await bot.delete_webhook(drop_pending_updates=runtime.settings.drop_pending_updates)
@@ -128,9 +131,15 @@ async def main() -> None:
             mailing_task = asyncio.create_task(mailing_loop(bot, runtime.settings.db_path, interval_seconds=runtime.settings.mailing_interval_seconds, lookback_hours=runtime.settings.mailing_lookback_hours, batch_size=runtime.settings.mailing_batch_size), name='mailing-loop')
         if runtime.settings.startup_alerts_enabled:
             await notify_admins(bot, f'🟢 <b>{version_line()} запущен</b>\n\nBuild: <code>{BUILD_DATE}</code>\nBot: @{me.username}\nРежим: <b>polling / local</b>\nПлатежи: <code>{", ".join(runtime.settings.payment_providers)}</code>\nВремя: <code>{started_at}</code>')
+        workers.append(asyncio.create_task(retry_loop(runtime.settings), name='provision-retries'))
+        if runtime.settings.node_alerts_enabled and runtime.settings.admin_ids and runtime.settings.remnawave_base_url and runtime.settings.remnawave_api_token:
+            workers.append(asyncio.create_task(monitor_loop(bot, runtime.settings), name='node-monitor'))
         await dp.start_polling(bot)
     finally:
         log.info('Stopping %s', version_line())
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         if mailing_task:
             mailing_task.cancel()
             try: await mailing_task

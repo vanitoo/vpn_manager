@@ -395,10 +395,12 @@ class RemnawaveClient:
                 return f"{self.settings.remnawave_subscription_base_url}/{user_uuid}"
         return ''
 
-    async def create_or_extend_user(self, *, telegram_id: int, username: str | None, duration_days: int, traffic_gb: int) -> RemnawaveAccess:
+    async def create_or_extend_user(self, *, telegram_id: int, username: str | None, duration_days: int, traffic_gb: int, reserve_expiry=None) -> RemnawaveAccess:
         if not self.is_configured:
             self.last_error = 'Remnawave base URL or token is not configured'
             log.warning(self.last_error)
+            if reserve_expiry:
+                raise RuntimeError(self.last_error)
             return self._fallback_access(telegram_id)
 
         major = await self.api_major()
@@ -406,6 +408,8 @@ class RemnawaveClient:
         if not squad_uuid:
             self.last_error = 'Internal squad UUID not found. Fill REMNAWAVE_INTERNAL_SQUAD_UUID or check API access.'
             log.error(self.last_error)
+            if reserve_expiry:
+                raise RuntimeError(self.last_error)
             return self._fallback_access(telegram_id)
 
         email = self._email_for_user(telegram_id)
@@ -418,6 +422,11 @@ class RemnawaveClient:
                     expire_at = current_expire + timedelta(days=duration_days)
             except ValueError:
                 log.warning('Cannot parse current expireAt: %s', current.get('expireAt'))
+
+        if reserve_expiry:
+            expire_at = await reserve_expiry(expire_at)
+            if current and current.get('expireAt'):
+                expire_at = max(expire_at, datetime.fromisoformat(current['expireAt'].replace('Z', '+00:00')))
 
         traffic_limit_bytes = int(traffic_gb) * 1024 * 1024 * 1024 if int(traffic_gb or 0) > 0 else None
         configured_strategy = getattr(self.settings, 'remnawave_traffic_limit_strategy', 'MONTH').upper()

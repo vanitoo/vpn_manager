@@ -18,6 +18,7 @@ from app.admin_db import add_plan, find_user, has_used_trial, init_admin_tables,
 from app.config import get_settings
 from app.db import add_payment, add_subscription, get_active_subscription, get_plan_by_id, get_stats, init_db, list_plans, seed_plans, upsert_user
 from app.keyboards import admin_menu, admin_plan_menu, admin_plans_menu, admin_user_menu, admin_users_menu, after_purchase_menu, main_menu, my_vpn_menu, payment_methods_menu, plan_menu, plans_menu
+from app.provisioning import grant
 from app.proxy_manager import ProxyManager
 from app.remnawave import RemnawaveClient
 
@@ -44,11 +45,9 @@ async def make_bot()->Bot:
   await proxy_manager.start_healthcheck_loop()
   return Bot(settings.bot_token,session=session,default=DefaultBotProperties(parse_mode=ParseMode.HTML))
  return Bot(settings.bot_token,default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-async def provision(u:dict,tid:int,p:dict,trial=False):
- a=await RemnawaveClient(settings).create_or_extend_user(telegram_id=tid,username=u.get('username'),duration_days=int(p['duration_days']),traffic_gb=int(p.get('traffic_gb') or 0))
- sid=await add_subscription(settings.db_path,user_id=int(u['id']),telegram_id=tid,plan_id=int(p['id']),duration_days=int(p['duration_days']),traffic_limit_gb=int(p.get('traffic_gb') or 0),remnawave_user_id=a.remnawave_user_id,subscription_url=a.subscription_url)
- if trial:await mark_trial_used(settings.db_path,tid,sid)
- return await get_active_subscription(settings.db_path,telegram_id=tid)
+async def provision(u, tid, p, trial=False, *, payment_id=None, charge=None):
+    return await grant(settings, u, tid, p, trial=trial, payment_id=payment_id, charge=charge)
+
 async def home(m:Message):
  await user(m); s=await get_active_subscription(settings.db_path,telegram_id=m.from_user.id); t=not await has_used_trial(settings.db_path,m.from_user.id)
  txt='🛡 <b>VPN</b>\n\nПодключайтесь за минуту.' if not s else f"🛡 <b>VPN</b>\n\n🟢 Доступ активен до <b>{s['expires_at'][:10]}</b>"
@@ -96,9 +95,8 @@ async def bstars(c:CallbackQuery,bot:Bot):
 async def pre(q:PreCheckoutQuery):await q.answer(ok=q.invoice_payload.startswith('vpn:'))
 @router.message(F.successful_payment)
 async def paid(m:Message):
- pid=int(m.successful_payment.invoice_payload.split(':')[1]);p=await get_plan_by_id(settings.db_path,pid);u=await user(m);s=await provision(u,m.from_user.id,p)
- await add_payment(settings.db_path,provider='stars',provider_payment_id=m.successful_payment.telegram_payment_charge_id,user_id=int(u['id']),telegram_id=m.from_user.id,plan_id=pid,amount_rub=int(p['price_rub']),currency='XTR',status='paid',payload='')
- await m.answer('✅ <b>VPN активирован.</b>\n\n'+f"<code>{s.get('subscription_url') or ''}</code>",reply_markup=after_purchase_menu())
+ from app.external_payment_handlers import stars_paid
+ await stars_paid(m)
 @router.callback_query(F.data.startswith('admin:'))
 async def ba(c:CallbackQuery,state:FSMContext):
  if not admin(c):return await c.answer('Нет доступа',show_alert=True)

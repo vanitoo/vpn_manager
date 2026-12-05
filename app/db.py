@@ -10,6 +10,15 @@ from app.version import DB_SCHEMA_VERSION
 
 
 CREATE_SQL = '''
+CREATE TABLE IF NOT EXISTS provision_queue (
+    id INTEGER PRIMARY KEY, source TEXT NOT NULL UNIQUE, telegram_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL, username TEXT, plan_id INTEGER NOT NULL, days INTEGER NOT NULL,
+    traffic INTEGER NOT NULL, payment_id INTEGER, target TEXT
+);
+CREATE TABLE IF NOT EXISTS node_incidents (
+    source TEXT NOT NULL, admin INTEGER NOT NULL, since INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(source,admin)
+);
 CREATE TABLE IF NOT EXISTS plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,

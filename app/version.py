@@ -5,7 +5,7 @@ APP_VERSION = '0.8.5'
 BUILD_DATE = '2026-09-09'
 
 # Version of the SQLite database structure expected by this application.
-DB_SCHEMA_VERSION = 1
+DB_SCHEMA_VERSION = 2
 
 
 def version_line() -> str:

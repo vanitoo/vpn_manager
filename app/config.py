@@ -76,6 +76,8 @@ class Settings:
     remnawave_nginx_basic_password: str
     pending_payment_ttl_minutes: int
     admin_notify_purchases: bool
+    node_alerts_enabled: bool
+    node_alert_minutes: int
     startup_alerts_enabled: bool
     shutdown_alerts_enabled: bool
     backups_enabled: bool
@@ -154,6 +156,8 @@ def get_settings() -> Settings:
         remnawave_nginx_basic_password=os.getenv('REMNAWAVE_NGINX_BASIC_PASSWORD','').strip(),
         pending_payment_ttl_minutes=int(os.getenv('PENDING_PAYMENT_TTL_MINUTES','60')),
         admin_notify_purchases=_bool(os.getenv('ADMIN_NOTIFY_PURCHASES'),True),
+        node_alerts_enabled=_bool(os.getenv('NODE_ALERTS_ENABLED'), True),
+        node_alert_minutes=max(1, int(os.getenv('NODE_ALERT_MINUTES', '30'))),
         startup_alerts_enabled=_bool(os.getenv('STARTUP_ALERTS_ENABLED'),True),
         shutdown_alerts_enabled=_bool(os.getenv('SHUTDOWN_ALERTS_ENABLED'),True),
         backups_enabled=_bool(os.getenv('BACKUPS_ENABLED'),True), backup_dir=backup_dir,
