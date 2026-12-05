@@ -137,6 +137,8 @@ def admin_user_menu(telegram_id: int, is_active: bool, free_access_active: bool 
     action = '🚫 Заблокировать' if is_active else '✅ Активировать'; key = 'block' if is_active else 'activate'
     free_button = InlineKeyboardButton(text='⛔ Отключить доступ другу', callback_data=f'admin:friend:revoke:{telegram_id}') if free_access_active else InlineKeyboardButton(text='🎁 Выдать другу', callback_data=f'admin:friend:plans:{telegram_id}')
     rows = [[free_button],[InlineKeyboardButton(text=action, callback_data=f'admin:{key}:{telegram_id}')]]
+    if free_access_active:
+        rows.insert(0, [InlineKeyboardButton(text="🎁 Продлить доступ другу", callback_data=f"admin:friend:plans:{telegram_id}")])
     if remna_uuid: rows.append([InlineKeyboardButton(text='🧩 Сменить Squad', callback_data=f'admin:remna:change_squad:{remna_uuid}')])
     rows.append([InlineKeyboardButton(text='← Пользователи', callback_data='admin:users')])
     return InlineKeyboardMarkup(inline_keyboard=rows)

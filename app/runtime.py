@@ -45,8 +45,9 @@ async def make_bot()->Bot:
   await proxy_manager.start_healthcheck_loop()
   return Bot(settings.bot_token,session=session,default=DefaultBotProperties(parse_mode=ParseMode.HTML))
  return Bot(settings.bot_token,default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-async def provision(u, tid, p, trial=False, *, payment_id=None, charge=None):
-    return await grant(settings, u, tid, p, trial=trial, payment_id=payment_id, charge=charge)
+async def provision(u, tid, p, trial=False, *, payment_id=None, charge=None, manual_id=None, granted_by=None):
+    return await grant(settings, u, tid, p, trial=trial, payment_id=payment_id, charge=charge,
+                       manual_id=manual_id, granted_by=granted_by)
 
 async def home(m:Message):
  await user(m); s=await get_active_subscription(settings.db_path,telegram_id=m.from_user.id); t=not await has_used_trial(settings.db_path,m.from_user.id)

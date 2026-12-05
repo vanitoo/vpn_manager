@@ -10,6 +10,10 @@ from app.version import DB_SCHEMA_VERSION
 
 
 CREATE_SQL = '''
+CREATE TABLE IF NOT EXISTS manual_grant_operations (
+    source TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, plan_id INTEGER NOT NULL,
+    granted_by INTEGER NOT NULL, duration_days INTEGER NOT NULL, subscription_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS provision_queue (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL UNIQUE, telegram_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL, username TEXT, plan_id INTEGER NOT NULL, days INTEGER NOT NULL,

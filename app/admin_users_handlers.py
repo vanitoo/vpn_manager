@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import hashlib
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -14,8 +15,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import runtime
-from app.admin_db import create_access_grant, get_active_access_grant, get_active_trial, has_other_active_subscription, revoke_access_grant
-from app.db import add_subscription, get_active_subscription, get_plan_by_id, upsert_user
+from app.admin_db import get_active_access_grant, get_active_trial, has_other_active_subscription, revoke_access_grant
+from app.db import get_active_subscription, get_plan_by_id, upsert_user
 from app.keyboards import admin_user_menu
 from app.remna_admin import fmt_bytes, list_admin_plans, remna_users, squads_text, traffic_limit, traffic_used
 from app.remnawave import RemnawaveClient
@@ -582,16 +583,14 @@ async def friend_access_plans(callback: CallbackQuery) -> None:
         await callback.answer('Нет доступа', show_alert=True)
         return
     telegram_id = int(callback.data.rsplit(':', 1)[1])
-    if await get_active_access_grant(runtime.settings.db_path, telegram_id):
-        await callback.answer('Бесплатный доступ уже активен', show_alert=True)
-        return
+    friend = await get_active_access_grant(runtime.settings.db_path, telegram_id)
     active_subscription = await get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
     active_trial = await get_active_trial(runtime.settings.db_path, telegram_id)
-    if active_subscription and not active_trial:
+    if active_subscription and not active_trial and not friend:
         await callback.answer('У пользователя уже есть активная подписка', show_alert=True)
         return
     cached = next((entry for entry in USER_CACHE.values() if int(entry.get('telegram_id') or 0) == telegram_id), {})
-    if effective_status(cached) == 'active' and not active_trial:
+    if effective_status(cached) == 'active' and not active_trial and not friend:
         await callback.answer('У пользователя уже есть активный доступ в Remnawave', show_alert=True)
         return
     plans = [plan for plan in await list_admin_plans(runtime.settings.db_path) if int(plan.get('is_active', 0))]
@@ -620,21 +619,40 @@ async def friend_access_grant(callback: CallbackQuery) -> None:
         return
     _, _, _, telegram_raw, plan_raw = callback.data.split(':', 4)
     telegram_id, plan_id = int(telegram_raw), int(plan_raw)
-    if await get_active_access_grant(runtime.settings.db_path, telegram_id):
-        await callback.answer('Бесплатный доступ уже активен', show_alert=True)
-        return
-    active_subscription = await get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
-    active_trial = await get_active_trial(runtime.settings.db_path, telegram_id)
-    if active_subscription and not active_trial:
-        await callback.answer('У пользователя уже есть активная подписка', show_alert=True)
-        return
     plan = await get_plan_by_id(runtime.settings.db_path, plan_id)
     if not plan or int(plan.get('is_public', 1)) != 0 or not int(plan.get('is_active', 0)):
         await callback.answer('Служебный тариф недоступен', show_alert=True)
         return
+    # Repeated taps on the same tariff button produce the same confirmation ID,
+    # including buttons in menus sent before this version.
+    identity = f'{callback.message.chat.id}:{callback.message.message_id}:{telegram_id}:{plan_id}:{callback.from_user.id}'
+    token = hashlib.sha256(identity.encode()).hexdigest()[:20]
+    await callback.answer()
+    await callback.message.answer(
+        f"Выдать пользователю <code>{telegram_id}</code> доступ на {plan['duration_days']} дн. "
+        f"по тарифу <b>{esc(plan['title'])}</b>?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text='✅ Подтвердить', callback_data=f'friendok:{telegram_id}:{plan_id}:{token}')]]),
+    )
+
+
+@router.callback_query(F.data.startswith('friendok:'))
+async def confirm_friend_access(callback: CallbackQuery) -> None:
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    _, raw_tid, raw_plan, token = callback.data.split(':')
+    telegram_id, plan_id = int(raw_tid), int(raw_plan)
+    plan = await get_plan_by_id(runtime.settings.db_path, plan_id)
+    if not plan or plan.get('is_public', 1) or not plan.get('is_active'):
+        await callback.answer('Служебный тариф недоступен', show_alert=True)
+        return
+    friend = await get_active_access_grant(runtime.settings.db_path, telegram_id)
+    active_trial = await get_active_trial(runtime.settings.db_path, telegram_id)
+    subscription = await get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
     cached = next((entry for entry in USER_CACHE.values() if int(entry.get('telegram_id') or 0) == telegram_id), {})
-    if effective_status(cached) == 'active' and not active_trial:
-        await callback.answer('У пользователя уже есть активный доступ в Remnawave', show_alert=True)
+    if not friend and not active_trial and (subscription or effective_status(cached) == 'active'):
+        await callback.answer('У пользователя уже есть активный доступ', show_alert=True)
         return
     local = cached.get('local') or {}
     remote = cached.get('remote') or {}
@@ -644,41 +662,20 @@ async def friend_access_grant(callback: CallbackQuery) -> None:
         username=_human_username(local) or _human_remna_name(remote) or None,
         full_name=_human_full_name(local) or _human_remna_name(remote) or f'Друг {telegram_id}',
     )
+    await callback.answer('Обрабатываю выдачу')
     try:
-        access = await RemnawaveClient(runtime.settings).create_or_extend_user(
-            telegram_id=telegram_id,
-            username=user.get('username'),
-            duration_days=int(plan['duration_days']),
-            traffic_gb=int(plan.get('traffic_gb') or 0),
-        )
-        subscription_id = await add_subscription(
-            runtime.settings.db_path,
-            user_id=int(user['id']),
-            telegram_id=telegram_id,
-            plan_id=plan_id,
-            duration_days=int(plan['duration_days']),
-            traffic_limit_gb=int(plan.get('traffic_gb') or 0),
-            remnawave_user_id=access.remnawave_user_id,
-            subscription_url=access.subscription_url,
-        )
-        await create_access_grant(
-            runtime.settings.db_path,
-            telegram_id=telegram_id,
-            subscription_id=subscription_id,
-            plan_id=plan_id,
-            granted_by=callback.from_user.id,
+        subscription = await runtime.provision(
+            user, telegram_id, plan, manual_id=token, granted_by=callback.from_user.id,
         )
     except Exception as exc:
-        await callback.answer('Ошибка выдачи доступа', show_alert=True)
         await callback.message.answer(f'❌ Не удалось выдать доступ:\n<code>{esc(type(exc).__name__ + ": " + str(exc))[:1500]}</code>')
         return
-    await callback.answer('Доступ выдан')
     trial_note = '\nОстаток тестового периода сохранён.' if active_trial else ''
     await callback.message.answer(
         f"✅ <b>Доступ другу выдан</b>\n\n"
         f"Telegram ID: <code>{telegram_id}</code>\n"
         f"Тариф: <b>{esc(plan['title'])}</b>\n"
-        f"Срок: <b>{plan['duration_days']} дней</b>\n"
+        f"Подтверждённый срок до: <b>{esc(subscription['expires_at'])}</b>\n"
         f"Трафик: <b>{'безлимит' if int(plan.get('traffic_gb') or 0) == 0 else str(plan['traffic_gb']) + ' ГБ'}</b>\n"
         f"Оплата: <b>не требуется</b>{trial_note}",
         reply_markup=admin_user_menu(telegram_id, True, True),
