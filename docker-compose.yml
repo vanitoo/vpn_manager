@@ -1,7 +1,7 @@
 services:
   vpn-tg-bot:
     build: .
-    container_name: vpn-tg-bot
+    container_name: vpn_manager
     restart: unless-stopped
     env_file:
       - .env
