@@ -7,7 +7,9 @@ from typing import Any
 
 import aiosqlite
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import runtime
 from app.keyboards import admin_logs_menu, admin_menu, admin_nodes_menu, node_manage_menu
@@ -89,7 +91,7 @@ async def local_dashboard() -> dict[str, int]:
         }
 
 
-@router.callback_query(F.data == 'admin:dashboard')
+@router.callback_query(F.data.in_({'admin:dashboard', 'admin:stats'}))
 async def admin_dashboard(callback: CallbackQuery) -> None:
     if not runtime.admin(callback):
         await callback.answer('Нет доступа', show_alert=True)
@@ -165,7 +167,7 @@ async def admin_logs_size(callback: CallbackQuery) -> None:
     await callback.message.answer('🧹 <b>Файлы логов</b>\n\n<code>' + esc('\n'.join(items) or 'empty') + '</code>', reply_markup=admin_logs_menu())
 
 
-@router.callback_query(F.data == 'admin:nodes')
+@router.callback_query(F.data.in_({'admin:nodes', 'admin:servers'}))
 async def admin_nodes_home(callback: CallbackQuery) -> None:
     if not runtime.admin(callback):
         await callback.answer('Нет доступа', show_alert=True)
@@ -233,7 +235,7 @@ async def admin_nodes_roadmap(callback: CallbackQuery) -> None:
     await callback.message.answer(text, reply_markup=admin_nodes_menu())
 
 
-@router.callback_query(F.data.startswith('admin:node:'))
+@router.callback_query(F.data.regexp(r'^admin:node:(check|reboot|update|connect):[^:]+$'))
 async def admin_node_safe_action(callback: CallbackQuery) -> None:
     await callback.answer()
     parts = callback.data.split(':')
@@ -256,3 +258,20 @@ async def admin_system(callback: CallbackQuery) -> None:
     sysinfo = get_system_info(runtime.settings.db_path, runtime.settings.log_file)
     text = 'ℹ️ <b>Система</b>\n\n<b>Bot</b>\n<code>' + esc(sysinfo) + '</code>\n\n<b>Remnawave</b>\n<code>' + esc(diag) + '</code>'
     await callback.message.answer(text[:3900], reply_markup=admin_menu())
+
+
+@router.message(Command('admin'))
+async def admin_command(message: Message, state: FSMContext) -> None:
+    if runtime.admin(message):
+        await state.clear()
+        await message.answer('⚙️ <b>Админка</b>', reply_markup=admin_menu())
+
+
+@router.callback_query(F.data == 'admin:home')
+async def admin_home(callback: CallbackQuery, state: FSMContext) -> None:
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await callback.message.answer('⚙️ <b>Админка</b>', reply_markup=admin_menu())

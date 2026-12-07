@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
-from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram import Bot, F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, Message, PreCheckoutQuery
 
 from app import runtime
 from app.admin_db import has_used_trial
-from app.checkout import public_plan, invoice_terms, record_unmatched_stars
+from app.checkout import public_plan, create_stars_invoice, invoice_terms, record_unmatched_stars
 from app.subscription_state import blocked_user
 from app.db import add_payment, get_active_pending_payment, get_payment, get_plan_by_id, list_plans, upsert_user
-from app.keyboards import after_purchase_menu, external_payment_menu
+from app.keyboards import after_purchase_menu, external_payment_menu, main_menu, plan_menu, plans_menu
 from app.payments import build_provider
 from app.payment_reconcile import confirm_payment
 from app.payments.base import PaymentProviderError
@@ -29,7 +32,7 @@ def payment_methods_keyboard(plan_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-@router.callback_query(F.data.startswith('buy:'))
+@router.callback_query(F.data.regexp(r'^buy:[0-9]+$'))
 async def choose_payment(callback: CallbackQuery) -> None:
     await callback.answer()
     plan_id = int(callback.data.split(':', 1)[1])
@@ -199,3 +202,70 @@ async def check_external_payment(callback: CallbackQuery) -> None:
                 await callback.bot.send_message(admin_id, f"💰 Оплата {payment['provider']}\nПользователь: <code>{callback.from_user.id}</code>\nТариф: <b>{plan['title']}</b>\nСумма: <b>{payment['amount_rub']} ₽</b>")
             except Exception:
                 log.exception('Cannot notify admin %s about purchase', admin_id)
+
+
+@router.callback_query(F.data.regexp(r'^pay:stars:[0-9]+$'))
+async def stars_invoice(c: CallbackQuery, bot: Bot) -> None:
+    await c.answer()
+    plan = await get_plan_by_id(runtime.settings.db_path, int(c.data.split(':')[2]))
+    if await blocked_user(runtime.settings.db_path, c.from_user.id):
+        await c.message.answer('Доступ заблокирован. Обратитесь в поддержку.')
+        return
+    if 'stars' not in runtime.settings.payment_providers or not public_plan(plan):
+        await c.message.answer('Оплата этого тарифа недоступна.')
+        return
+    amount = runtime.stars(plan['price_rub'])
+    payload = await create_stars_invoice(runtime.settings.db_path, c.from_user.id, plan, amount,
+                                         runtime.settings.pending_payment_ttl_minutes)
+    await bot.send_invoice(chat_id=c.from_user.id, title=plan['title'],
+                           description=f"VPN на {plan['duration_days']} дней", payload=payload,
+                           provider_token='', currency='XTR', prices=[LabeledPrice(label=plan['title'], amount=amount)])
+
+
+@router.pre_checkout_query()
+async def stars_pre_checkout(q: PreCheckoutQuery) -> None:
+    valid = await invoice_terms(runtime.settings.db_path, q.invoice_payload, q.from_user.id,
+                                q.currency, q.total_amount, checkout=True)
+    if valid and 'stars' in runtime.settings.payment_providers:
+        await q.answer(ok=True)
+    else:
+        await q.answer(ok=False, error_message='Счёт устарел. Выберите тариф и создайте новый счёт.')
+
+
+async def render_plans(message: Message, telegram_id: int) -> None:
+    if await blocked_user(runtime.settings.db_path, telegram_id):
+        await message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        return
+    plans = [p for p in await list_plans(runtime.settings.db_path, active_only=True) if public_plan(p)]
+    await message.answer('🛡 <b>Тарифы</b>' if plans else 'Доступных тарифов пока нет.', reply_markup=plans_menu(plans))
+
+
+@router.message(Command('plans'))
+async def plans_command(message: Message, state: FSMContext) -> None:
+    if message.from_user:
+        await state.clear()
+        await render_plans(message, message.from_user.id)
+
+
+@router.callback_query(F.data == 'plans')
+async def plans_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    await state.clear()
+    await render_plans(callback.message, callback.from_user.id)
+
+
+@router.callback_query(F.data.regexp(r'^plan:[0-9]+$'))
+async def plan_details(callback: CallbackQuery) -> None:
+    await callback.answer()
+    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
+        await callback.message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        return
+    plan = await get_plan_by_id(runtime.settings.db_path, int(callback.data.split(':')[1]))
+    if not public_plan(plan):
+        await callback.message.answer('Тариф недоступен.')
+        await render_plans(callback.message, callback.from_user.id)
+        return
+    await callback.message.answer(
+        f"<b>{escape(plan['title'])}</b>\n\n{escape(plan['description'])}\n\n"
+        f"📅 {plan['duration_days']} дней\n💳 <b>{plan['price_rub']} ₽</b> · {runtime.stars(plan['price_rub'])} ⭐",
+        reply_markup=plan_menu(plan['id']))

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from html import escape
+from uuid import uuid4
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -20,13 +22,13 @@ router = Router()
 def plan_card_text(plan: dict) -> str:
     traffic = 'безлимит' if int(plan.get('traffic_gb') or 0) == 0 else f"{plan['traffic_gb']} ГБ"
     return (
-        f"💰 <b>{plan['title']}</b>\n\n"
+        f"💰 <b>{escape(plan['title'])}</b>\n\n"
         f"Статус: <b>{'включён' if plan['is_active'] else 'выключен'}</b>\n"
         f"Тип: <b>{'публичный' if int(plan.get('is_public', 1)) else 'служебный'}</b>\n"
         f"Цена: <b>{plan['price_rub']} ₽</b>\n"
         f"Срок: <b>{plan['duration_days']} дней</b>\n"
         f"Трафик: <b>{traffic}</b>\n\n"
-        f"{plan.get('description') or ''}"
+        f"{escape(plan.get('description') or '')}"
     )
 
 
@@ -268,3 +270,79 @@ async def service_plan_traffic(message: Message, state: FSMContext) -> None:
         f'Показ в продаже: <b>нет</b>',
         reply_markup=admin_plan_menu(plan_id, True),
     )
+
+
+class PublicPlanForm(StatesGroup):
+    title = State()
+    price = State()
+    days = State()
+
+
+@router.callback_query(F.data == 'admin:plans')
+async def plans_home(callback: CallbackQuery, state: FSMContext) -> None:
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await callback.message.answer('💰 <b>Тарифы</b>', reply_markup=admin_plans_menu(
+        await list_plans(runtime.settings.db_path, active_only=False)))
+
+
+@router.callback_query(F.data == 'admin:planadd')
+async def start_public_plan(callback: CallbackQuery, state: FSMContext) -> None:
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.set_state(PublicPlanForm.title)
+    await callback.message.answer('Название тарифа?')
+
+
+@router.message(PublicPlanForm.title)
+async def public_plan_title(message: Message, state: FSMContext) -> None:
+    if not runtime.admin(message):
+        return
+    title = (message.text or '').strip()
+    if not title or len(title) > 32:
+        await message.answer('Введите название от 1 до 32 символов.')
+        return
+    await state.update_data(title=title)
+    await state.set_state(PublicPlanForm.price)
+    await message.answer('Цена в рублях?')
+
+
+@router.message(PublicPlanForm.price)
+async def public_plan_price(message: Message, state: FSMContext) -> None:
+    if not runtime.admin(message):
+        return
+    try:
+        price = int(message.text or '')
+        if not 0 <= price <= 2_147_483_647:
+            raise ValueError
+    except ValueError:
+        await message.answer('Введите неотрицательную целую цену.')
+        return
+    await state.update_data(price=price)
+    await state.set_state(PublicPlanForm.days)
+    await message.answer('Срок в днях?')
+
+
+@router.message(PublicPlanForm.days)
+async def public_plan_days(message: Message, state: FSMContext) -> None:
+    if not runtime.admin(message):
+        return
+    try:
+        days = int(message.text or '')
+        if not 1 <= days <= 36500:
+            raise ValueError
+    except ValueError:
+        await message.answer('Введите целое число дней от 1 до 36500.')
+        return
+    data = await state.get_data()
+    plan_id = await add_plan(runtime.settings.db_path, slug=f'plan-{uuid4().hex}',
+                             title=data['title'], description='', duration_days=days, price_rub=data['price'])
+    await state.clear()
+    await message.answer('✅ Публичный тариф создан.')
+    await show_plan_card(message, plan_id)

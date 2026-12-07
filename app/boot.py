@@ -47,6 +47,15 @@ log = logging.getLogger(__name__)
 proxy_manager: ProxyManager | None = None
 
 
+# Commands and successful payments precede feature-specific FSM message handlers.
+VPN_ROUTERS = (
+    common_fsm_router, external_payment_router, start_screen_router, user_vpn_router,
+    admin_ops_router, backup_router, support_router, faq_router, start_content_admin_router,
+    admin_user_mutations_router, admin_users_router, admin_squads_router,
+    admin_mailing_router, admin_plan_router, admin_remna_router,
+)
+
+
 class DeleteOldMenuMiddleware(BaseMiddleware):
     async def __call__(self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]], event: TelegramObject, data: dict[str, Any]) -> Any:
         if isinstance(event, CallbackQuery) and event.message:
@@ -118,15 +127,12 @@ async def main() -> None:
     dp.callback_query.outer_middleware(AccessControlMiddleware())
     dp.message.outer_middleware(AccessControlMiddleware())
     dp.callback_query.outer_middleware(DeleteOldMenuMiddleware())
-    dp.include_router(common_fsm_router); dp.include_router(external_payment_router); dp.include_router(support_router); dp.include_router(user_vpn_router); dp.include_router(faq_router); dp.include_router(backup_router)
-    dp.include_router(start_content_admin_router)
-    dp.include_router(admin_user_mutations_router); dp.include_router(admin_users_router); dp.include_router(admin_ops_router); dp.include_router(admin_squads_router); dp.include_router(admin_mailing_router); dp.include_router(admin_plan_router); dp.include_router(admin_remna_router)
-    dp.include_router(start_screen_router)
+    for router in VPN_ROUTERS:
+        dp.include_router(router)
     for product_module in enabled_product_modules(socks5_enabled=runtime.settings.socks5_enabled):
         if product_module.initialize: await product_module.initialize(runtime.settings.db_path)
         for product_router in product_module.routers: dp.include_router(product_router)
         log.info('Product module enabled: %s', product_module.code)
-    dp.include_router(runtime.router)
 
     started_at = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'); mailing_task: asyncio.Task[None] | None = None
     workers = []

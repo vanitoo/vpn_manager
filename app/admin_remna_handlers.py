@@ -10,10 +10,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app import runtime
 from app.db import now_iso, upsert_user
 import aiosqlite
-from app.keyboards import admin_menu, admin_remna_menu
+from app.keyboards import admin_remna_menu
 from app.remna_admin import fmt_bytes, list_admin_plans, remna_nodes, remna_squads, remna_stats, remna_users, squads_text, sync_remna_users_to_sqlite, traffic_limit, traffic_used
 from app.remnawave import RemnawaveClient
-from app.system_info import get_system_info
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -125,10 +124,6 @@ async def get_remna_user(uid: str) -> dict | None:
     return None
 
 
-async def patch_user_status(uid: str, status: str) -> None:
-    await RemnawaveClient(runtime.settings).patch_user(uid, {'status': status})
-
-
 @router.callback_query(F.data == 'servers')
 async def user_servers(callback: CallbackQuery) -> None:
     await callback.answer()
@@ -211,34 +206,6 @@ async def admin_user_card(callback: CallbackQuery) -> None:
     await callback.message.answer(text[:3900], reply_markup=remna_user_menu(uid))
 
 
-@router.callback_query(F.data.startswith('admin:remna:block:'))
-async def admin_block_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    uid = callback.data.split(':', 3)[3]
-    await callback.answer('Блокирую')
-    try:
-        await patch_user_status(uid, 'DISABLED')
-        await callback.message.answer('🚫 Пользователь заблокирован.', reply_markup=remna_user_menu(uid))
-    except Exception as exc:
-        await callback.message.answer(f'Ошибка блокировки: <code>{esc(str(exc))[:1000]}</code>')
-
-
-@router.callback_query(F.data.startswith('admin:remna:activate:'))
-async def admin_activate_user(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    uid = callback.data.split(':', 3)[3]
-    await callback.answer('Активирую')
-    try:
-        await patch_user_status(uid, 'ACTIVE')
-        await callback.message.answer('✅ Пользователь активирован.', reply_markup=remna_user_menu(uid))
-    except Exception as exc:
-        await callback.message.answer(f'Ошибка активации: <code>{esc(str(exc))[:1000]}</code>')
-
-
 @router.callback_query(F.data.startswith('admin:remna:change_squad:'))
 async def admin_change_squad(callback: CallbackQuery) -> None:
     if not runtime.admin(callback):
@@ -248,24 +215,6 @@ async def admin_change_squad(callback: CallbackQuery) -> None:
     await callback.answer('Выбор squad')
     squads = await remna_squads(RemnawaveClient(runtime.settings))
     await callback.message.answer('🧩 <b>Выберите squad</b>', reply_markup=squad_select_menu(uid, squads))
-
-
-@router.callback_query(F.data.startswith('admin:remna:set_squad:'))
-async def admin_set_squad(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    key = callback.data.split(':', 3)[3]
-    uid, squad_id = PENDING_ACTIONS.pop(key, ('', ''))
-    if not uid or not squad_id:
-        await callback.answer('Действие устарело', show_alert=True)
-        return
-    await callback.answer('Меняю squad')
-    try:
-        await RemnawaveClient(runtime.settings).patch_user(uid, {'activeInternalSquads': [squad_id]})
-        await callback.message.answer(f'✅ Squad изменён.\n<code>{esc(squad_id)}</code>', reply_markup=remna_user_menu(uid))
-    except Exception as exc:
-        await callback.message.answer(f'Ошибка смены squad: <code>{esc(str(exc))[:1000]}</code>')
 
 
 @router.callback_query(F.data.startswith('admin:remna:assign_plan:'))
@@ -344,16 +293,3 @@ async def admin_sync(callback: CallbackQuery) -> None:
     result = await sync_remna_users_to_sqlite(runtime.settings.db_path, rows, observed_at=observed_at)
     text = '🔄 <b>Синхронизация Remna → Bot</b>\n\n' + '\n'.join(f'{k}: {v}' for k, v in result.items())
     await callback.message.answer(text, reply_markup=admin_remna_menu())
-
-
-@router.callback_query(F.data == 'admin:system')
-async def admin_system(callback: CallbackQuery) -> None:
-    if not runtime.admin(callback):
-        await callback.answer('Нет доступа', show_alert=True)
-        return
-    await callback.answer('Система')
-    client = RemnawaveClient(runtime.settings)
-    diag = await client.diagnostics()
-    sysinfo = get_system_info(runtime.settings.db_path, runtime.settings.log_file)
-    text = 'ℹ️ <b>Система</b>\n\n<b>Bot</b>\n<code>' + esc(sysinfo) + '</code>\n\n<b>Remnawave</b>\n<code>' + esc(diag) + '</code>'
-    await callback.message.answer(text[:3900], reply_markup=admin_menu())

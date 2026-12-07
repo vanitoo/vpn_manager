@@ -15,7 +15,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app import runtime
-from app.admin_db import get_active_access_grant, get_active_trial, has_other_active_subscription, revoke_access_grant
+from app.admin_db import get_active_access_grant, get_active_trial
 from app.db import get_active_subscription, get_plan_by_id, upsert_user
 from app.keyboards import admin_user_menu
 from app.remna_admin import fmt_bytes, list_admin_plans, remna_users, squads_text, traffic_limit, traffic_used
@@ -684,29 +684,10 @@ async def confirm_friend_access(callback: CallbackQuery) -> None:
     )
 
 
-@router.callback_query(F.data.startswith('admin:friend:revoke:'))
-async def friend_access_revoke(callback: CallbackQuery) -> None:
+@router.callback_query(F.data.in_({'admin:users:active', 'admin:users:expired', 'admin:users:recent'}))
+async def legacy_users_list(callback: CallbackQuery) -> None:
     if not runtime.admin(callback):
         await callback.answer('Нет доступа', show_alert=True)
         return
-    telegram_id = int(callback.data.rsplit(':', 1)[1])
-    grant = await revoke_access_grant(runtime.settings.db_path, telegram_id)
-    if not grant:
-        await callback.answer('Активная бесплатная выдача не найдена', show_alert=True)
-        return
-    remna_uuid_value = str(grant.get('remnawave_user_id') or '')
-    has_other_access = await has_other_active_subscription(
-        runtime.settings.db_path, telegram_id, int(grant['subscription_id'])
-    )
-    if remna_uuid_value and not has_other_access:
-        try:
-            await RemnawaveClient(runtime.settings).patch_user(remna_uuid_value, {'status': 'DISABLED'})
-        except Exception as exc:
-            await callback.answer('Локально отключено, ошибка Remnawave', show_alert=True)
-            await callback.message.answer(f'⚠️ Локальная выдача закрыта, но Remnawave не ответила:\n<code>{esc(type(exc).__name__ + ": " + str(exc))[:1200]}</code>')
-            return
-    await callback.answer('Доступ отключён')
-    await callback.message.answer(
-        f'⛔ Бесплатный доступ пользователя <code>{telegram_id}</code> отключён.',
-        reply_markup=admin_user_menu(telegram_id, False, False),
-    )
+    await callback.answer()
+    await show_page(callback, callback.data.rsplit(':', 1)[1], 0)

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from app import runtime
 from app.subscription_state import blocked_user
 from app.admin_db import has_used_trial
 from app.db import get_active_subscription, upsert_user
-from app.keyboards import main_menu, support_menu
+from app.keyboards import main_menu
 from app.user_account import get_user_account, list_user_payments
 
 router = Router()
@@ -50,55 +52,27 @@ def payment_history_menu() -> InlineKeyboardMarkup:
     ])
 
 
-async def show_user_home(callback: CallbackQuery) -> None:
-    await upsert_user(runtime.settings.db_path, telegram_id=callback.from_user.id, username=callback.from_user.username, full_name=callback.from_user.full_name)
-    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
-        await callback.message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
-        return
-    sub = await get_active_subscription(runtime.settings.db_path, telegram_id=callback.from_user.id)
-    trial_available = False if sub else not await has_used_trial(runtime.settings.db_path, callback.from_user.id)
-    if sub:
-        text = f"🛡 <b>VPN</b>\n\n🟢 Доступ активен до <b>{esc(str(sub['expires_at'])[:10])}</b>"
-    else:
-        text = '🛡 <b>VPN</b>\n\nПодключайтесь за минуту.'
-    await callback.message.answer(text, reply_markup=main_menu(active=bool(sub), trial_available=trial_available))
-
-
-@router.callback_query(F.data == 'home')
-async def home(callback: CallbackQuery) -> None:
-    await callback.answer()
-    await show_user_home(callback)
-
-
-@router.callback_query(F.data == 'help')
-async def support(callback: CallbackQuery) -> None:
-    await callback.answer()
-    await callback.message.answer('🆘 <b>Поддержка</b>\n\nПришлите ваш Telegram ID и скрин ошибки.', reply_markup=support_menu())
-
-
-@router.callback_query(F.data == 'my_vpn')
-async def my_vpn(callback: CallbackQuery) -> None:
-    await callback.answer()
-    telegram_id = callback.from_user.id
+async def render_vpn(message: Message, user: User) -> None:
+    telegram_id = user.id
     await upsert_user(
         runtime.settings.db_path,
         telegram_id=telegram_id,
-        username=callback.from_user.username,
-        full_name=callback.from_user.full_name,
+        username=user.username,
+        full_name=user.full_name,
     )
     if await blocked_user(runtime.settings.db_path, telegram_id):
-        await callback.message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
+        await message.answer('Доступ заблокирован администратором.', reply_markup=main_menu(blocked=True))
         return
     sub = await get_active_subscription(runtime.settings.db_path, telegram_id=telegram_id)
     if not sub:
         trial_available = not await has_used_trial(runtime.settings.db_path, telegram_id)
-        await callback.message.answer('🔑 Нет активного доступа.', reply_markup=main_menu(active=False, trial_available=trial_available))
+        await message.answer('🔑 Нет активного доступа.', reply_markup=main_menu(active=False, trial_available=trial_available))
         return
 
     account = await get_user_account(runtime.settings.db_path, telegram_id=telegram_id) or {}
     page = subscription_page_url(sub.get('subscription_url') or '')
     expires = esc(str(sub['expires_at'])[:10])
-    name = esc(str(account.get('full_name') or callback.from_user.full_name or 'Пользователь'))
+    name = esc(str(account.get('full_name') or user.full_name or 'Пользователь'))
     balance = int(account.get('balance_rub') or 0)
     key_block = f'\n\n🔗 <b>Ваш ключ 🔽 ✅</b>\n<code>{esc(page)}</code>' if page else ''
     text = (
@@ -110,7 +84,21 @@ async def my_vpn(callback: CallbackQuery) -> None:
         'Нажмите «⚡ Подключить VPN». На странице сразу будут кнопка открытия в Happ '
         'и ссылки для скачивания приложения на нужное устройство.'
     )
-    await callback.message.answer(text, reply_markup=connect_menu(page))
+    await message.answer(text, reply_markup=connect_menu(page))
+
+
+@router.message(Command('vpn'))
+async def vpn_command(message: Message, state: FSMContext) -> None:
+    if message.from_user:
+        await state.clear()
+        await render_vpn(message, message.from_user)
+
+
+@router.callback_query(F.data == 'my_vpn')
+async def my_vpn(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    await state.clear()
+    await render_vpn(callback.message, callback.from_user)
 
 
 @router.callback_query(F.data == 'payment_history')
