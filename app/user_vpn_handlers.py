@@ -24,11 +24,13 @@ def subscription_page_url(url: str) -> str:
     if not url:
         return ''
     if url.startswith('happ://add/'):
-        return url[len('happ://add/'):]
+        url = url[len('happ://add/'):]
+    if '://' in url and not url.startswith(('http://', 'https://')):
+        return ''
     if url.startswith('http://') or url.startswith('https://'):
         return url
     base = runtime.settings.remnawave_subscription_base_url.rstrip('/') if runtime.settings.remnawave_subscription_base_url else ''
-    return f'{base}/{url.lstrip("/")}' if base else url
+    return f'{base}/{url.lstrip("/")}' if base.startswith(('http://', 'https://')) else ''
 
 
 def connect_menu(subscription_url: str) -> InlineKeyboardMarkup:
@@ -40,7 +42,7 @@ def connect_menu(subscription_url: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text='💳 Продлить', callback_data='plans')],
         [InlineKeyboardButton(text='🧾 История платежей', callback_data='payment_history')],
         [InlineKeyboardButton(text='❓ Помощь', callback_data='help')],
-        [InlineKeyboardButton(text='⌂ Главное', callback_data='home')],
+        [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -48,7 +50,7 @@ def connect_menu(subscription_url: str) -> InlineKeyboardMarkup:
 def payment_history_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text='← Мой VPN', callback_data='my_vpn')],
-        [InlineKeyboardButton(text='⌂ Главное', callback_data='home')],
+        [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')],
     ])
 
 
@@ -76,13 +78,13 @@ async def render_vpn(message: Message, user: User) -> None:
     balance = int(account.get('balance_rub') or 0)
     key_block = f'\n\n🔗 <b>Ваш ключ 🔽 ✅</b>\n<code>{esc(page)}</code>' if page else ''
     text = (
-        '🔑 <b>Ваш VPN готов</b>\n\n'
-        f'👤 Имя: <b>{name}</b>\n'
-        f'💰 Баланс: <b>{balance} ₽</b>\n'
+        '🔑 <b>Мой VPN</b>\n\n'
+        f'👤 Имя: <b>{name}</b>\n' +
+        (f'💰 Баланс: <b>{balance} ₽</b>\n' if balance else '') +
         f'🟢 Активен до <b>{expires}</b>'
         f'{key_block}\n\n'
-        'Нажмите «⚡ Подключить VPN». На странице сразу будут кнопка открытия в Happ '
-        'и ссылки для скачивания приложения на нужное устройство.'
+        + ('Нажмите «⚡ Подключить VPN», установите Happ при необходимости и добавьте подписку.'
+           if page else 'Подписка активна, но ссылка подключения пока недоступна. Обратитесь в поддержку.')
     )
     await message.answer(text, reply_markup=connect_menu(page))
 
@@ -115,7 +117,8 @@ async def payment_history(callback: CallbackQuery) -> None:
     status_labels = {
         'paid': '✅ Оплачен',
         'succeeded': '✅ Оплачен',
-        'pending': '⏳ Ожидает',
+        'pending': '⏳ Ожидает оплаты',
+        'confirmed': '⏳ Оплачен, активация выполняется',
         'failed': '❌ Ошибка',
         'canceled': '❌ Отменён',
         'cancelled': '❌ Отменён',
