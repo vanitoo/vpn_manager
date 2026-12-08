@@ -98,10 +98,7 @@ async def admin_dashboard(callback: CallbackQuery) -> None:
         return
     await callback.answer('Дашборд')
     local = await local_dashboard()
-    nodes = await remna_nodes(RemnawaveClient(runtime.settings))
-    remna = await remna_users(RemnawaveClient(runtime.settings), limit=1000)
-    st = remna_stats(remna)
-    nodes_online = sum(1 for node in nodes if node_health_dot(node) == '🟢')
+
     text = (
         '📊 <b>Дашборд</b>\n\n'
         '<b>Bot / SQLite</b>\n'
@@ -111,13 +108,7 @@ async def admin_dashboard(callback: CallbackQuery) -> None:
         f"🎁 Тестов выдано: <b>{local['trials']}</b>\n"
         f"💳 Оплат: <b>{local['payments']}</b>\n"
         f"🛒 Публичных тарифов: <b>{local['plans_public']}</b>\n"
-        f"🔒 Служебных тарифов: <b>{local['plans_service']}</b>\n\n"
-        '<b>Remnawave</b>\n'
-        f"👥 Пользователей: <b>{st['total']}</b>\n"
-        f"🟢 Active: <b>{st['active']}</b>\n"
-        f"🧷 С Telegram ID: <b>{st['with_tg']}</b>\n"
-        f"📡 Трафик: <b>{fmt_bytes(st['traffic_used'])}</b> / {fmt_bytes(st['traffic_limit'])}\n"
-        f"🖥 Ноды: <b>{len(nodes)}</b>, online: <b>{nodes_online}</b>"
+        f"🔒 Служебных тарифов: <b>{local['plans_service']}</b>\n"
     )
     await callback.message.answer(text[:3900], reply_markup=admin_menu())
 
@@ -275,3 +266,59 @@ async def admin_home(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     await state.clear()
     await callback.message.answer('⚙️ <b>Админка</b>', reply_markup=admin_menu())
+
+
+def finance_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='Сегодня', callback_data='admin:finance:day'),
+         InlineKeyboardButton(text='30 дней', callback_data='admin:finance:month')],
+        [InlineKeyboardButton(text='За всё время', callback_data='admin:finance:all')],
+        [InlineKeyboardButton(text='Последние платежи', callback_data='admin:finance:recent')],
+        [InlineKeyboardButton(text='← Админка', callback_data='admin:home')],
+    ])
+
+
+async def finance_summary(db_path: str, period: str) -> list:
+    periods = {'day': " AND date(paid_at)=date('now')",
+               'month': " AND julianday(paid_at)>=julianday('now','-30 days')",
+               'all': ''}
+    clause = periods[period]
+    async with aiosqlite.connect(db_path) as db:
+        async with db.execute(
+            "SELECT provider, currency, COUNT(*), SUM(amount_rub), "
+            "SUM(CASE WHEN subscription_id IS NULL THEN 1 ELSE 0 END) "
+            "FROM payments WHERE status IN ('paid','succeeded','confirmed')"
+            + clause + " GROUP BY provider,currency ORDER BY provider,currency"
+        ) as cur:
+            return await cur.fetchall()
+
+
+@router.callback_query(F.data.regexp(r'^admin:finance(?::(?:day|month|all|recent))?$'))
+async def admin_finance(callback: CallbackQuery) -> None:
+    if not runtime.admin(callback):
+        await callback.answer('Нет доступа', show_alert=True)
+        return
+    await callback.answer()
+    period = callback.data.split(':')[-1]
+    if period == 'recent':
+        async with aiosqlite.connect(runtime.settings.db_path) as db:
+            async with db.execute(
+                "SELECT id,telegram_id,provider,amount_rub,currency,status,subscription_id "
+                "FROM payments ORDER BY id DESC LIMIT 15"
+            ) as cur:
+                rows = await cur.fetchall()
+        lines = ['💳 <b>Последние 15 платежей</b>']
+        for pid, tid, provider, amount, currency, status, sub in rows:
+            lines.append(f"#{pid} · TG {tid} · {esc(str(provider))} · {amount} {esc(str(currency))} · {esc(str(status))}"
+                         + (' · доступ выдан' if sub else ''))
+    else:
+        period = period if period in {'day','month','all'} else 'month'
+        rows = await finance_summary(runtime.settings.db_path, period)
+        label = {'day':'Сегодня (UTC)', 'month':'Последние 30 дней', 'all':'За всё время'}[period]
+        lines = ['💰 <b>Финансы</b>', label, '', 'Подтверждённые платежи по способам оплаты:']
+        for provider, currency, count, amount, waiting in rows:
+            lines.append(f"{esc(str(provider))} / {esc(str(currency))}: {count} платежей · {amount or 0} (amount_rub) · без привязки доступа: {waiting or 0}")
+        lines.append('Суммы по разным валютам не складываются. Комиссии и возвраты не учтены.')
+    if not rows:
+        lines.append('Нет данных.')
+    await callback.message.answer('\n'.join(lines), reply_markup=finance_menu())
