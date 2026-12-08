@@ -13,7 +13,7 @@ from app.admin_db import has_used_trial
 from app.checkout import public_plan, create_stars_invoice, invoice_terms, record_unmatched_stars
 from app.subscription_state import blocked_user
 from app.db import add_payment, get_active_pending_payment, get_payment, get_plan_by_id, list_plans, upsert_user
-from app.keyboards import after_purchase_menu, external_payment_menu, main_menu, plan_menu, plans_menu
+from app.keyboards import after_purchase_menu, external_payment_menu, main_menu, plan_menu, plans_menu, payment_methods_menu
 from app.payments import build_provider
 from app.payment_reconcile import confirm_payment
 from app.payments.base import PaymentProviderError
@@ -24,22 +24,27 @@ SUPPORTED_LOCAL_PROVIDERS = {'stars', 'yookassa', 'cryptomus'}
 
 
 def payment_methods_keyboard(plan_id: int) -> InlineKeyboardMarkup:
-    labels = {'stars': '⭐ Telegram Stars', 'yookassa': '💳 ЮKassa / СБП', 'cryptomus': '₿ Cryptomus'}
     providers = [p for p in runtime.settings.payment_providers if p in SUPPORTED_LOCAL_PROVIDERS]
-    rows = [[InlineKeyboardButton(text=labels.get(provider, provider), callback_data=f'pay:{provider}:{plan_id}')] for provider in providers]
-    rows.append([InlineKeyboardButton(text='← К тарифу', callback_data=f'plan:{plan_id}')])
-    rows.append([InlineKeyboardButton(text='⌂ Главное', callback_data='home')])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return payment_methods_menu(plan_id, providers)
 
 
 @router.callback_query(F.data.regexp(r'^buy:[0-9]+$'))
 async def choose_payment(callback: CallbackQuery) -> None:
     await callback.answer()
     plan_id = int(callback.data.split(':', 1)[1])
-    if not public_plan(await get_plan_by_id(runtime.settings.db_path, plan_id)):
-        await callback.message.answer('Тариф недоступен.')
+    if await blocked_user(runtime.settings.db_path, callback.from_user.id):
+        await callback.message.answer('Доступ заблокирован.', reply_markup=main_menu(blocked=True))
         return
-    await callback.message.answer('Выберите способ оплаты:', reply_markup=payment_methods_keyboard(plan_id))
+    plan = await get_plan_by_id(runtime.settings.db_path, plan_id)
+    if not public_plan(plan):
+        await callback.message.answer('Тариф недоступен.', reply_markup=main_menu())
+        return
+    if not any(p in SUPPORTED_LOCAL_PROVIDERS for p in runtime.settings.payment_providers):
+        await callback.message.answer('Оплата временно недоступна. Обратитесь в поддержку.', reply_markup=main_menu())
+        return
+    await callback.message.answer(
+        f"<b>{escape(plan['title'])}</b> · {plan['duration_days']} дней · {plan['price_rub']} ₽\n\nВыберите способ оплаты:",
+        reply_markup=payment_methods_keyboard(plan_id))
 
 
 @router.callback_query(F.data == 'trial')
@@ -51,7 +56,7 @@ async def activate_trial(callback: CallbackQuery) -> None:
     if await has_used_trial(runtime.settings.db_path, callback.from_user.id):
         await callback.message.answer('Тестовый доступ уже использован.')
         return
-    plans = await list_plans(runtime.settings.db_path, active_only=True)
+    plans = [p for p in await list_plans(runtime.settings.db_path, active_only=True) if public_plan(p)]
     if not plans:
         await callback.message.answer('Нет активного тарифа для тестового доступа.')
         return
@@ -152,7 +157,7 @@ async def create_external_payment(callback: CallbackQuery) -> None:
         payment_url=created.payment_url, payload=created.raw, plan_terms=plan,
     )
     await callback.message.answer(
-        f"💳 <b>{plan['title']}</b>\n\nСумма: <b>{plan['price_rub']} ₽</b>\nПосле оплаты нажмите «Я оплатил».",
+        f"💳 <b>{escape(plan['title'])}</b>\n\nСумма: <b>{plan['price_rub']} ₽</b>\nОплата проверяется автоматически. При необходимости нажмите «Проверить оплату».",
         reply_markup=external_payment_menu(payment_id, created.payment_url, plan_id),
     )
 
@@ -184,6 +189,9 @@ async def check_external_payment(callback: CallbackQuery) -> None:
         return
     if outcome == 'already':
         await callback.message.answer('✅ Этот платёж уже обработан.', reply_markup=after_purchase_menu())
+        return
+    if outcome == 'confirmed':
+        await callback.message.answer('Оплата подтверждена. Активация ещё выполняется. Повторно платить не нужно.', reply_markup=after_purchase_menu())
         return
     if outcome != 'paid':
         await callback.message.answer('Платёж требует проверки. Обратитесь в поддержку.', reply_markup=after_purchase_menu())
@@ -266,6 +274,6 @@ async def plan_details(callback: CallbackQuery) -> None:
         await render_plans(callback.message, callback.from_user.id)
         return
     await callback.message.answer(
-        f"<b>{escape(plan['title'])}</b>\n\n{escape(plan['description'])}\n\n"
+        f"<b>{escape(plan['title'])}</b>\n\n{escape(plan['description'] or '')}\n\n"
         f"📅 {plan['duration_days']} дней\n💳 <b>{plan['price_rub']} ₽</b> · {runtime.stars(plan['price_rub'])} ⭐",
         reply_markup=plan_menu(plan['id']))
