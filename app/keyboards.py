@@ -10,48 +10,48 @@ def main_menu(*, active: bool = False, trial_available: bool = True, blocked: bo
     else:
         rows.append([InlineKeyboardButton(text='🛡 Купить VPN', callback_data='plans')])
         if trial_available:
-            rows.append([InlineKeyboardButton(text='🎁 Тестовый доступ', callback_data='trial')])
+            rows.append([InlineKeyboardButton(text='🎁 Попробовать бесплатно', callback_data='trial')])
     rows.append([InlineKeyboardButton(text='❓ Помощь', callback_data='help')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def plans_menu(plans: list[dict]) -> InlineKeyboardMarkup:
-    visible = [p for p in plans if p.get('slug') != 'remna-import' and int(p.get('is_public', 1)) == 1]
-    rows = [[InlineKeyboardButton(text=f"{p['title']} · {p['price_rub']} ₽", callback_data=f"plan:{p['id']}")] for p in visible]
-    rows.append([InlineKeyboardButton(text='⌂ Главное', callback_data='home')])
+    visible = [p for p in plans if p.get('slug') != 'remna-import' and int(p.get('is_public', 1)) == 1 and p.get('is_active', 1) and p.get('duration_days', 0) > 0]
+    rows = [[InlineKeyboardButton(text=f"{p['title']} · {p['duration_days']} дн. · {p['price_rub']} ₽", callback_data=f"plan:{p['id']}")] for p in visible]
+    rows.append([InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def plan_menu(plan_id: int, *, has_pending: bool = False) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text='Купить', callback_data=f'buy:{plan_id}')]]
+    rows = [[InlineKeyboardButton(text='Выбрать способ оплаты', callback_data=f'buy:{plan_id}')]]
     if has_pending:
         rows.append([InlineKeyboardButton(text='Проверить оплату', callback_data=f'pending:{plan_id}')])
-    rows += [[InlineKeyboardButton(text='← Тарифы', callback_data='plans')], [InlineKeyboardButton(text='⌂ Главное', callback_data='home')]]
+    rows += [[InlineKeyboardButton(text='← Тарифы', callback_data='plans')], [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def payment_methods_menu(plan_id: int, providers: list[str]) -> InlineKeyboardMarkup:
     labels = {'stars': '⭐ Telegram Stars', 'yookassa': '💳 Карта / СБП', 'cryptomus': '₿ Cryptomus'}
     rows = [[InlineKeyboardButton(text=labels.get(p, p), callback_data=f'pay:{p}:{plan_id}')] for p in providers]
-    rows += [[InlineKeyboardButton(text='← К тарифу', callback_data=f'plan:{plan_id}')], [InlineKeyboardButton(text='⌂ Главное', callback_data='home')]]
+    rows += [[InlineKeyboardButton(text='← К тарифу', callback_data=f'plan:{plan_id}')], [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def external_payment_menu(payment_id: int, payment_url: str, plan_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Оплатить', url=payment_url)],[InlineKeyboardButton(text='Я оплатил', callback_data=f'epay:check:{payment_id}')],[InlineKeyboardButton(text='← К тарифу', callback_data=f'plan:{plan_id}')],[InlineKeyboardButton(text='⌂ Главное', callback_data='home')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='Оплатить', url=payment_url)],[InlineKeyboardButton(text='🔄 Проверить оплату', callback_data=f'epay:check:{payment_id}')],[InlineKeyboardButton(text='← К тарифу', callback_data=f'plan:{plan_id}')],[InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]])
 
 
 def after_purchase_menu(subscription_url: str = '') -> InlineKeyboardMarkup:
     rows = []
-    if subscription_url: rows.append([InlineKeyboardButton(text='🚀 Открыть VPN-подписку', url=subscription_url)])
-    rows += [[InlineKeyboardButton(text='🔑 Мой VPN', callback_data='my_vpn')], [InlineKeyboardButton(text='⌂ Главное', callback_data='home')]]
+    if subscription_url: rows.append([InlineKeyboardButton(text='⚡ Подключить VPN', url=subscription_url)])
+    rows += [[InlineKeyboardButton(text='🔑 Мой VPN', callback_data='my_vpn')], [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def my_vpn_menu(*, subscription_url: str = '', happ_url: str = '') -> InlineKeyboardMarkup:
     rows = []
     if subscription_url: rows.append([InlineKeyboardButton(text='🚀 Открыть VPN-подписку', url=subscription_url)])
-    rows += [[InlineKeyboardButton(text='💳 Продлить', callback_data='plans')],[InlineKeyboardButton(text='❓ Помощь', callback_data='help')],[InlineKeyboardButton(text='⌂ Главное', callback_data='home')]]
+    rows += [[InlineKeyboardButton(text='💳 Продлить', callback_data='plans')],[InlineKeyboardButton(text='❓ Помощь', callback_data='help')],[InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -61,12 +61,12 @@ def support_menu() -> InlineKeyboardMarkup:
 
 def faq_list_menu(items: list[dict]) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=str(item['question'])[:50], callback_data=f"faq:item:{item['id']}")] for item in items]
-    rows += [[InlineKeyboardButton(text='← Помощь', callback_data='help')], [InlineKeyboardButton(text='⌂ Главное', callback_data='home')]]
+    rows += [[InlineKeyboardButton(text='← Помощь', callback_data='help')], [InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def faq_item_menu() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='← FAQ', callback_data='faq')],[InlineKeyboardButton(text='← Помощь', callback_data='help')],[InlineKeyboardButton(text='⌂ Главное', callback_data='home')]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='← FAQ', callback_data='faq')],[InlineKeyboardButton(text='← Помощь', callback_data='help')],[InlineKeyboardButton(text='⌂ Главное меню', callback_data='home')]])
 
 
 def admin_menu() -> InlineKeyboardMarkup:
