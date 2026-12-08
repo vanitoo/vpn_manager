@@ -71,7 +71,7 @@ def faq_item_menu() -> InlineKeyboardMarkup:
 
 def admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text='📊 Дашборд', callback_data='admin:dashboard')],
+        [InlineKeyboardButton(text='📊 Дашборд', callback_data='admin:dashboard'), InlineKeyboardButton(text='💳 Финансы', callback_data='admin:finance')],
         [InlineKeyboardButton(text='👥 Пользователи', callback_data='admin:users'), InlineKeyboardButton(text='💰 Тарифы', callback_data='admin:plans')],
         [InlineKeyboardButton(text='🖥 Ноды', callback_data='admin:nodes'), InlineKeyboardButton(text='🧩 Squads', callback_data='admin:squads')],
         [InlineKeyboardButton(text='🛟 Поддержка', callback_data='admin:support'), InlineKeyboardButton(text='📣 Рассылки', callback_data='admin:mailing')],
